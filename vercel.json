@@ -1,8 +1,8 @@
 {
   "$schema": "openapi.vercel.sh/vercel.json",
   "framework": null,
-  "rewrites": [
-    { "source": "/(.*)", "destination": "/api" }
+  "routes": [
+    { "src": "/(.*)", "dest": "/api" }
   ],
   "functions": {
     "api/index.js": {
