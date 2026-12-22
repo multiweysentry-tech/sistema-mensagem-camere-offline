@@ -17,6 +17,7 @@ const state = {
   botConfig: new Map(),
   users: new Map(),
   userSessions: new Map(),
+  authEvents: [],
   instances: new Map(),
   jobs: new Map(),
   nocFiles: new Map()
@@ -451,6 +452,39 @@ async function getSessionByToken(tokenHash) {
 async function deleteSessionToken(tokenHash) {
   state.userSessions.delete(tokenHash);
 }
+async function addAuthEvent(entry = {}, tenantId = 'default') {
+  state.authEvents.push({
+    id: state.authEvents.length + 1,
+    tenant_id: tenant(entry.tenantId || tenantId),
+    email: entry.email ? String(entry.email).slice(0, 320) : null,
+    user_id: entry.userId ? String(entry.userId).slice(0, 100) : null,
+    event: String(entry.event || 'unknown').slice(0, 100),
+    ip: entry.ip ? String(entry.ip).slice(0, 100) : null,
+    user_agent: entry.userAgent ? String(entry.userAgent).slice(0, 500) : null,
+    success: entry.success ? 1 : 0,
+    created_at: entry.createdAt || new Date().toISOString()
+  });
+}
+async function listAuthEvents(tenantId = 'default', limit = 100) {
+  const t = tenant(tenantId);
+  const max = Math.max(1, Math.min(Number(limit) || 100, 500));
+  return state.authEvents
+    .filter(row => row.tenant_id === t)
+    .slice()
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.id - a.id)
+    .slice(0, max)
+    .map(row => ({
+      id: row.id,
+      tenantId: row.tenant_id,
+      email: row.email || '',
+      userId: row.user_id || '',
+      event: row.event,
+      ip: row.ip || '',
+      userAgent: row.user_agent || '',
+      success: Number(row.success) === 1,
+      createdAt: row.created_at
+    }));
+}
 
 // ---- Instancias WhatsApp ----
 async function listInstances() {
@@ -683,6 +717,8 @@ module.exports = {
   getSessionByToken,
   deleteSessionToken,
   deleteUserSessions,
+  addAuthEvent,
+  listAuthEvents,
   listInstances,
   upsertInstance,
   deleteInstance,

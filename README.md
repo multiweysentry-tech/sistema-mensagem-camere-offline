@@ -32,7 +32,10 @@ O servidor escuta apenas em `127.0.0.1` por padrão. Antes de mudar `HOST`, conf
 - **2FA (TOTP)** opcional por usuário, compatível com Google Authenticator, Microsoft Authenticator etc. Em **Usuários → Autenticação em duas etapas**, escaneie o QR Code e confirme o código de 6 dígitos. O login passa a pedir o código depois da senha.
 - Papéis: `admin` tem acesso total; `viewer` é somente leitura (bloqueado para qualquer escrita na API, exceto trocar a própria senha, ativar/desativar 2FA e sair).
 - A aba **Usuários** (visível apenas para administradores) permite criar contas (com senha temporária gerada quando deixada em branco), alterar papel, redefinir senha, desativar 2FA e excluir usuários do próprio tenant. O último administrador do tenant não pode ser rebaixado nem excluído. Redefinições e troca de senha revogam as sessões ativas do usuário.
-- Cabeçalhos de segurança aplicados com `helmet` (CSP desativada porque o painel usa scripts inline, CDN e `new Function()` no Painel NOC). Atrás de proxy reverso, use `TRUST_PROXY=1` (ou `VERCEL`) para confiar no IP real e no protocolo HTTPS.
+- A mesma aba exibe a **Auditoria de acesso** (`GET /api/auth/audit`, somente admin), com os últimos eventos do tenant: login bem-sucedido/falho/bloqueado, 2FA, troca de senha, criação/exclusão de usuário e redefinições.
+- Cabeçalhos de segurança aplicados com `helmet`: **CSP ativa** com `default-src 'self'`, hashes SHA-256 dos scripts inline estáticos, nonce por requisição no HTML (`Cache-Control: no-store`), `frame-ancestors 'none'`, `object-src 'none'`, `base-uri 'self'` e `form-action 'self'`. O CDN `cdn.jsdelivr.net`, imagens `data:`/`blob:` e WebSocket (`ws:`/`wss:`) são liberados explicitamente; estilos e handlers inline residuais usam `'unsafe-inline'`. Atrás de proxy reverso, use `TRUST_PROXY=1` (ou `VERCEL`) para confiar no IP real e no protocolo HTTPS.
+- **CSRF:** escritas em `/api` (POST/PUT/PATCH/DELETE) com `Origin`/`Referer` de outro domínio ou `Sec-Fetch-Site: cross-site` retornam `403 CSRF_BLOCKED`. Webhooks ficam isentos porque usam assinatura HMAC.
+- **Rate limiting:** por instância (best-effort no serverless), 600 requisições/5 min em `/api` e 60/5 min nas rotas sensíveis (importação, bots, bulk, usuários, 2FA, arquivos NOC). `/api/health` e webhooks são isentos. Excesso retorna `429 RATE_LIMITED`. Ajuste com `API_RATE_LIMIT_WINDOW_MS`, `API_RATE_LIMIT_MAX` e `API_SENSITIVE_RATE_LIMIT_MAX`.
 - Em loopback, sem `ADMIN_EMAIL`/`ADMIN_PASSWORD`, o acesso continua aberto e o servidor registra um aviso no log. Isso existe apenas para desenvolvimento local.
 - Cada usuário pertence a um tenant. Câmeras, logs, conversas, mensagens, consentimento, bloqueios, modelos, configuração dos bots, instâncias e tarefas são filtrados pelo tenant do usuário autenticado.
 - O botão **Sair** encerra a sessão; **Usuários → Sair de todos os dispositivos** (`/api/auth/logout-all`) revoga todas as sessões do usuário. Não há credenciais em `localStorage` ou `sessionStorage`.
@@ -137,7 +140,16 @@ Sem Postgres, o adaptador serverless usa uma fila em memória apenas para não q
 - O cadastro de uma câmera registra o consentimento informado para o responsável, desde que não exista opt-out ou bloqueio anterior.
 - Se um responsável pedir para parar, a resposta `PARAR` bloqueia novos envios. Um opt-out ou bloqueio existente não é removido por novos cadastros; só reative o contato após uma nova autorização, em **Config. Bots → Consentimento**.
 - Os bots não enviam para contatos sem consentimento, bloqueados ou fora do horário comercial. O log e a data do último aviso na câmera impedem novas tentativas por 24 horas, inclusive quando o log está indisponível; falhas recentes também evitam repetição automática.
+- `POST /api/whatsapp/send` sempre recusa contatos bloqueados (`403 CONTACT_BLOCKED`). Envios proativos vinculados a câmeras (`cameraIds`) exigem consentimento (`403 CONSENT_REQUIRED`), assim como `/api/whatsapp/send-options`; respostas manuais no chat sem `cameraIds` continuam permitidas.
 - Os botões **Executar cobrança** e **Executar lembrete** pedem confirmação antes de iniciar. Eles podem enviar mensagens reais aos contatos autorizados.
+
+## Regras de negócio e limites
+
+- **Transições de status:** `Pendente` pode ir para `Aguardando resposta`, `Verificando`, `Suporte`, `Aguardando validacao` ou `Resolvido`. Status ativos podem transitar entre si e para `Resolvido`; `Resolvido` só reabre para `Pendente`. Repetir o mesmo status é permitido, e status legado/desconhecido pode migrar para qualquer status válido. Transições inválidas retornam `400 INVALID_TRANSITION` em `PUT /api/cameras/:id`, `PUT /api/cameras/bulk` (valida todas antes de aplicar) e no upsert de `POST /api/cameras`.
+- **Validação de entrada:** campos de câmera, log, templates e variáveis têm limites de tamanho e allowlists no servidor; campos desconhecidos são descartados. `POST /api/cameras/bulk` aceita no máximo 5000 IDs.
+- **Importação PDF:** exige `pdfBase64` no HTTP (caminho local nunca vem do cliente), valida os magic bytes `%PDF-`, limita o arquivo a 15 MB, o texto extraído a 2 MB e as atribuições a 5000.
+- **Importação NOC:** CSV limitado a 12 MB e 20000 linhas; bots/atribuições limitados a 5000 itens e 5000 atribuições; grupos limitados a 1000 com até 2000 IDs cada. O servidor aceita apenas `csv`, `filename` (nome base), `items`, `groups` e `dryRun`; `filePath` é ignorado. Arquivos em `/api/noc/arquivos` têm o nome sanitizado e CSV vazio/inválido retorna `NOC_FILE_ERROR`.
+- **Webhooks:** payloads Baileys e Meta/Datafy têm limites de arrays/campos (ex.: 50 câmeras, 50 entries, 200 mensagens), timestamps saneados e emissão Socket.IO restrita à sala `tenant:<tenantId>`.
 
 ## Integração n8n
 
@@ -155,6 +167,7 @@ Os JSONs em `workflows/` são fluxos antigos para a API oficial Meta e permanece
 | `GET` / `POST` | `/api/auth/users`, `/api/auth/register` | Lista e cria usuários (admin) |
 | `PATCH` / `DELETE` | `/api/auth/users/:id` | Altera nome/papel ou exclui usuário (admin) |
 | `POST` | `/api/auth/users/:id/password`, `/2fa/reset` | Redefine senha ou desativa 2FA de um usuário (admin) |
+| `GET` | `/api/auth/audit` | Trilha de auditoria do tenant (admin, `?limit=` até 500) |
 | `GET` | `/api/cameras` | Lista e filtra câmeras do tenant |
 | `POST` / `PUT` / `DELETE` | `/api/cameras` | Cadastro, atualização e remoção |
 | `GET` | `/api/instances` | Instâncias WhatsApp do tenant |
@@ -217,4 +230,4 @@ Para usar o sistema completo — WhatsApp, bots, fila e atualizações em tempo 
 
 ## Verificação
 
-Execute `npm test` para rodar os testes automatizados. Eles usam apenas bancos e sessões falsos em memória, sem contas reais e sem envio de mensagens para terceiros.
+Execute `npm test` para rodar os testes automatizados. Eles usam apenas bancos e sessões falsos em memória, sem contas reais e sem envio de mensagens para terceiros. A suíte inclui `hardening.test.js`, com cobertura de CSP/hashes/nonce, CSRF, rate limiting, auditoria, transições de status, allowlists/limites, consentimento/blocklist, importações PDF/NOC e webhooks Baileys/Meta.

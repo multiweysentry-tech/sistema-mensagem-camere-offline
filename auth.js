@@ -240,6 +240,27 @@ function createAuth({ db } = {}) {
     return res.status(403).json({ codigo: 'FORBIDDEN', erro: 'Somente administradores' });
   }
 
+  // Auditoria de eventos de autenticacao. Bancos mockados em testes podem nao
+  // implementar addAuthEvent/listAuthEvents; nesse caso a auditoria e ignorada
+  // sem interromper o fluxo de login.
+  async function recordAudit(req, event, fields = {}) {
+    try {
+      if (typeof db.addAuthEvent !== 'function') return;
+      const tenantId = fields.tenantId || req?.tenantId || 'default';
+      await db.addAuthEvent({
+        tenantId,
+        email: fields.email || req?.user?.email || '',
+        userId: fields.userId || req?.user?.id || '',
+        event,
+        ip: String(req?.ip || '').slice(0, 100),
+        userAgent: String(req?.headers?.['user-agent'] || '').slice(0, 500),
+        success: fields.success === true
+      }, tenantId);
+    } catch (error) {
+      log('warn', 'auth.audit_failed', { event, error: error?.message || String(error) });
+    }
+  }
+
   async function middleware(req, res, next) {
     try {
       const requestPath = String(req.originalUrl || req.path || '').split('?')[0];
@@ -279,6 +300,7 @@ function createAuth({ db } = {}) {
           // Gasta o mesmo tempo de um hash real para nao revelar e-mails cadastrados.
           await verifyPassword(password, DUMMY_HASH);
           log('warn', 'auth.login_failed', { email });
+          await recordAudit(req, 'login_failed', { email, success: false });
           return res.status(401).json({ codigo: 'INVALID_CREDENTIALS', erro: 'Credenciais invalidas' });
         }
 
@@ -286,6 +308,9 @@ function createAuth({ db } = {}) {
         if (Number.isFinite(lockedUntilMs) && lockedUntilMs > Date.now()) {
           const seconds = Math.ceil((lockedUntilMs - Date.now()) / 1000);
           res.setHeader('Retry-After', String(seconds));
+          await recordAudit(req, 'login_blocked', {
+            email, userId: user.id, tenantId: userTenant(user), success: false
+          });
           return res.status(423).json({
             codigo: 'ACCOUNT_LOCKED',
             erro: `Conta temporariamente bloqueada. Tente novamente em ${Math.ceil(seconds / 60)} minuto(s).`,
@@ -303,7 +328,13 @@ function createAuth({ db } = {}) {
             ? { failed_attempts: attempts, locked_until: lockedUntil }
             : { failed_attempts: attempts });
           log('warn', 'auth.login_failed', { email });
+          await recordAudit(req, 'login_failed', {
+            email, userId: user.id, tenantId: userTenant(user), success: false
+          });
           if (lockedUntil) {
+            await recordAudit(req, 'account_locked', {
+              email, userId: user.id, tenantId: userTenant(user), success: false
+            });
             res.setHeader('Retry-After', String(LOCK_MINUTES * 60));
             return res.status(423).json({
               codigo: 'ACCOUNT_LOCKED',
@@ -317,6 +348,9 @@ function createAuth({ db } = {}) {
         if (isTotpEnabled(user)) {
           if (!totp) return res.status(200).json({ requires2fa: true });
           if (!(await checkTotp(user.totp_secret, totp))) {
+            await recordAudit(req, 'login_2fa_failed', {
+              email, userId: user.id, tenantId: userTenant(user), success: false
+            });
             return res.status(401).json({
               codigo: 'INVALID_2FA',
               erro: 'Codigo de verificacao invalido',
@@ -338,6 +372,9 @@ function createAuth({ db } = {}) {
 
         await issueSession(req, res, user);
         log('info', 'auth.login', { email, tenantId: user.tenant_id });
+        await recordAudit(req, 'login_success', {
+          email, userId: user.id, tenantId: userTenant(user), success: true
+        });
         return res.json({
           ok: true,
           user: publicUser({ ...user, ...updates })
@@ -392,6 +429,9 @@ function createAuth({ db } = {}) {
         await revokeUserSessions(user.id);
         await issueSession(req, res, user);
         log('info', 'auth.password_changed', { userId: user.id });
+        await recordAudit(req, 'password_changed', {
+          email: user.email, userId: user.id, tenantId: userTenant(user), success: true
+        });
         return res.json({ ok: true });
       } catch (error) {
         log('error', 'auth.password_change_failed', { error });
@@ -429,6 +469,9 @@ function createAuth({ db } = {}) {
         }
         await updateUser(user.id, { totp_enabled: 1 });
         log('info', 'auth.2fa_enabled', { userId: user.id });
+        await recordAudit(req, '2fa_enabled', {
+          email: user.email, userId: user.id, tenantId: userTenant(user), success: true
+        });
         return res.json({ ok: true, totpEnabled: true });
       } catch (error) {
         return res.status(500).json({ codigo: 'AUTH_ERROR', erro: error.message });
@@ -444,6 +487,9 @@ function createAuth({ db } = {}) {
         }
         await updateUser(user.id, { totp_enabled: 0, totp_secret: null });
         log('info', 'auth.2fa_disabled', { userId: user.id });
+        await recordAudit(req, '2fa_disabled', {
+          email: user.email, userId: user.id, tenantId: userTenant(user), success: true
+        });
         return res.json({ ok: true, totpEnabled: false });
       } catch (error) {
         return res.status(500).json({ codigo: 'AUTH_ERROR', erro: error.message });
@@ -480,6 +526,9 @@ function createAuth({ db } = {}) {
           role
         });
         log('info', 'auth.user_created', { email, tenantId: user.tenant_id });
+        await recordAudit(req, 'user_created', {
+          email, userId: user.id, tenantId: user.tenant_id, success: true
+        });
         return res.status(201).json({
           user: publicUser(user),
           ...(temporaryPassword ? { temporaryPassword } : {})
@@ -556,6 +605,9 @@ function createAuth({ db } = {}) {
         });
         await revokeUserSessions(user.id);
         log('info', 'auth.password_reset', { userId: user.id, by: req.user.id });
+        await recordAudit(req, 'password_reset', {
+          email: user.email, userId: user.id, tenantId: userTenant(user), success: true
+        });
         return res.json({ ok: true, ...(temporaryPassword ? { temporaryPassword } : {}) });
       } catch (error) {
         return res.status(500).json({ codigo: 'AUTH_ERROR', erro: error.message });
@@ -570,7 +622,24 @@ function createAuth({ db } = {}) {
           return res.status(404).json({ codigo: 'NOT_FOUND', erro: 'Usuario nao encontrado' });
         }
         await updateUser(user.id, { totp_enabled: 0, totp_secret: null });
+        await recordAudit(req, '2fa_reset', {
+          email: user.email, userId: user.id, tenantId: userTenant(user), success: true
+        });
         return res.json({ ok: true });
+      } catch (error) {
+        return res.status(500).json({ codigo: 'AUTH_ERROR', erro: error.message });
+      }
+    });
+
+    // Trilha de auditoria do tenant, somente leitura para administradores.
+    app.get('/api/auth/audit', async (req, res) => {
+      if (!isAdmin(req)) return forbid(res);
+      try {
+        if (typeof db.listAuthEvents !== 'function') return res.json([]);
+        const parsed = Number.parseInt(String(req.query.limit ?? '100'), 10);
+        const limit = Number.isFinite(parsed) ? Math.max(1, Math.min(parsed, 500)) : 100;
+        const events = await db.listAuthEvents(req.tenantId || 'default', limit);
+        return res.json(Array.isArray(events) ? events : []);
       } catch (error) {
         return res.status(500).json({ codigo: 'AUTH_ERROR', erro: error.message });
       }
@@ -599,6 +668,9 @@ function createAuth({ db } = {}) {
         await revokeUserSessions(user.id);
         await db.deleteUser(user.id);
         log('info', 'auth.user_deleted', { userId: user.id, by: req.user.id });
+        await recordAudit(req, 'user_deleted', {
+          email: user.email, userId: user.id, tenantId: userTenant(user), success: true
+        });
         return res.json({ ok: true });
       } catch (error) {
         return res.status(500).json({ codigo: 'AUTH_ERROR', erro: error.message });

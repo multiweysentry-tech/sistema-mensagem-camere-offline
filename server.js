@@ -5,6 +5,8 @@ const { normalizarContato, telefoneBrasileiroValido, chaveComparacaoTelefone } =
 const whatsappRemoto = require('./lib/whatsapp');
 const { registerWebhook } = require('./lib/webhook');
 const { registerMetaWebhook } = require('./lib/meta-webhook');
+const csp = require('./lib/csp');
+const { createCsrfProtection, createRateLimiters } = require('./lib/security');
 const envPath = path.join(__dirname, '.env');
 if (!process.env.VERCEL && fs.existsSync(envPath)) {
   for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
@@ -40,6 +42,67 @@ const CAMERA_FIELDS = new Set([
   'data_resolucao',
   'observacoes'
 ]);
+const CAMERA_FIELD_LIMITS = {
+  camera_nome: 500,
+  local: 300,
+  responsavel_nome: 200,
+  responsavel_telefone: 30,
+  email: 254,
+  status: 40,
+  ultima_cobranca: 40,
+  data_resolucao: 40,
+  observacoes: 12000
+};
+const MAX_CAMERA_ID_LENGTH = 120;
+const MAX_BULK_IDS = 5000;
+const MAX_TEMPLATE_FIELDS = { id: 100, nome: 200, corpo: 4096, variaveis: 500 };
+const LOG_FIELD_LIMITS = {
+  timestamp: 40,
+  camera_id: 8000,
+  camera_nome: 8000,
+  responsavel_telefone: 40,
+  acao: 100,
+  detalhe: 4000,
+  status_anterior: 200,
+  status_novo: 200,
+  trace_id: 100,
+  instance_id: 100
+};
+const NOC_MAX_ITEMS = 5000;
+const NOC_MAX_GROUPS = 1000;
+const NOC_MAX_ASSIGNMENTS = 5000;
+
+// Transicoes de status permitidas no fluxo operacional. Status desconhecido na
+// origem (dados legados) pode migrar para qualquer status valido.
+const CAMERA_TRANSITIONS = {
+  'Pendente': new Set(['Aguardando resposta', 'Verificando', 'Suporte', 'Aguardando validacao', 'Resolvido']),
+  'Aguardando resposta': new Set(['Verificando', 'Suporte', 'Aguardando validacao', 'Resolvido']),
+  'Verificando': new Set(['Aguardando resposta', 'Suporte', 'Aguardando validacao', 'Resolvido']),
+  'Suporte': new Set(['Aguardando resposta', 'Verificando', 'Aguardando validacao', 'Resolvido']),
+  'Aguardando validacao': new Set(['Aguardando resposta', 'Verificando', 'Suporte', 'Resolvido']),
+  'Resolvido': new Set(['Pendente'])
+};
+
+function canTransitionStatus(from, to) {
+  if (!to) return true;
+  if (from === to) return true;
+  if (!CAMERA_STATUSES.includes(to)) return false;
+  if (!CAMERA_STATUSES.includes(from)) return true;
+  return Boolean(CAMERA_TRANSITIONS[from] && CAMERA_TRANSITIONS[from].has(to));
+}
+
+function pickCameraFields(source) {
+  const out = {};
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return out;
+  for (const key of CAMERA_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(source, key) && source[key] !== undefined) out[key] = source[key];
+  }
+  return out;
+}
+
+function isPlainTextValue(value) {
+  return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+}
 
 function normalizePhone(value) {
   return normalizarContato(value);
@@ -65,18 +128,98 @@ function validateCamera(camera, partial = false) {
   if (!camera || typeof camera !== 'object' || Array.isArray(camera)) {
     return ['payload invalido'];
   }
-  if (!partial && (!camera.id || !String(camera.id).trim())) errors.push('id obrigatorio');
+  if (!partial) {
+    const id = String(camera.id ?? '').trim();
+    if (!id) errors.push('id obrigatorio');
+    else if (id.length > MAX_CAMERA_ID_LENGTH) errors.push('id invalido');
+  }
   if (!partial && (!camera.camera_nome || !String(camera.camera_nome).trim())) errors.push('camera_nome obrigatorio');
   if (!partial && (!camera.responsavel_nome || !String(camera.responsavel_nome).trim())) errors.push('responsavel_nome obrigatorio');
   if (!partial && !validCadastroPhone(camera.responsavel_telefone)) errors.push('responsavel_telefone invalido');
   if (Object.prototype.hasOwnProperty.call(camera, 'responsavel_telefone') &&
       !validCadastroPhone(camera.responsavel_telefone)) errors.push('responsavel_telefone invalido');
+  for (const [field, limit] of Object.entries(CAMERA_FIELD_LIMITS)) {
+    if (!Object.prototype.hasOwnProperty.call(camera, field) || camera[field] === undefined) continue;
+    const value = camera[field];
+    if (!isPlainTextValue(value) || (typeof value === 'object' && value !== null)) {
+      errors.push(`${field} invalido`);
+      continue;
+    }
+    if (String(value).length > limit) errors.push(`${field} excede o limite de ${limit} caracteres`);
+  }
   if (camera.status !== undefined && !CAMERA_STATUSES.includes(camera.status)) errors.push('status invalido');
   if (camera.tentativas !== undefined &&
-      (camera.tentativas === '' || !Number.isInteger(Number(camera.tentativas)) || Number(camera.tentativas) < 0)) {
+      (camera.tentativas === '' || !Number.isInteger(Number(camera.tentativas)) ||
+       Number(camera.tentativas) < 0 || Number(camera.tentativas) > 100000)) {
     errors.push('tentativas invalido');
   }
   return errors;
+}
+
+function invalidTransition(res, from, to) {
+  return res.status(400).json({
+    codigo: 'INVALID_TRANSITION',
+    erro: `Transicao de status invalida: ${from || 'desconhecido'} -> ${to}`
+  });
+}
+
+function parseIds(value, max = MAX_BULK_IDS) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value
+    .slice(0, max + 1)
+    .map(id => String(id ?? '').trim().slice(0, MAX_CAMERA_ID_LENGTH))
+    .filter(Boolean))];
+}
+
+function sanitizeLogEntry(body) {
+  const entry = {};
+  for (const [field, limit] of Object.entries(LOG_FIELD_LIMITS)) {
+    if (!Object.prototype.hasOwnProperty.call(body, field) || body[field] === undefined || body[field] === null) continue;
+    const value = body[field];
+    if (!isPlainTextValue(value)) continue;
+    entry[field] = String(value).slice(0, limit);
+  }
+  entry.timestamp = entry.timestamp || new Date().toISOString();
+  entry.acao = String(entry.acao || '').trim().slice(0, LOG_FIELD_LIMITS.acao);
+  return entry;
+}
+
+function sanitizeTemplate(body, { requireId = false, idOverride = null } = {}) {
+  const source = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const template = {};
+  for (const field of ['id', 'nome', 'corpo', 'variaveis']) {
+    const value = source[field];
+    if (value !== undefined && value !== null && !isPlainTextValue(value)) {
+      return { error: 'Modelo invalido' };
+    }
+    template[field] = String(value ?? '');
+  }
+  if (idOverride !== null) template.id = String(idOverride);
+  template.id = template.id.trim();
+  template.nome = template.nome.trim();
+  if ((requireId && !template.id) || !template.nome || !template.corpo.trim()) {
+    return { error: 'Informe id, nome e corpo do modelo' };
+  }
+  if (template.id.length > MAX_TEMPLATE_FIELDS.id ||
+      template.nome.length > MAX_TEMPLATE_FIELDS.nome ||
+      template.corpo.length > MAX_TEMPLATE_FIELDS.corpo ||
+      template.variaveis.length > MAX_TEMPLATE_FIELDS.variaveis) {
+    return { error: 'Modelo excede o limite de tamanho permitido' };
+  }
+  return { template };
+}
+
+function sanitizeNocOptions(body) {
+  const source = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const options = {};
+  if (typeof source.csv === 'string') options.csv = source.csv;
+  if (typeof source.filename === 'string' && source.filename.trim()) {
+    options.filename = path.basename(source.filename.trim()).slice(0, 200);
+  }
+  if (Array.isArray(source.items)) options.items = source.items;
+  if (Array.isArray(source.groups)) options.groups = source.groups;
+  if (source.dryRun === true) options.dryRun = true;
+  return options;
 }
 
 function createApp(options = {}) {
@@ -91,14 +234,56 @@ function createApp(options = {}) {
   const app = express();
   // Atras de proxy reverso/Vercel, confia no primeiro hop para IP real e cookie Secure.
   if (process.env.VERCEL || process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
-  // Cabecalhos de seguranca. A CSP fica desativada porque o painel usa scripts
-  // inline, CDN (jsDelivr) e new Function() no Painel NOC.
+  const painelNocDir = fs.existsSync(path.join(__dirname, 'PAINEL NOC - CAMERAS OFFLINE'))
+    ? path.join(__dirname, 'PAINEL NOC - CAMERAS OFFLINE')
+    : path.join(__dirname, 'painel-noc');
+  const indexHtmlTemplate = csp.normalizeHtml(fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8'));
+  const painelNocHtmlPath = path.join(painelNocDir, 'index.html');
+  const painelNocHtmlTemplate = fs.existsSync(painelNocHtmlPath)
+    ? csp.normalizeHtml(fs.readFileSync(painelNocHtmlPath, 'utf8'))
+    : '';
+  const cspHashes = [...new Set([
+    ...csp.inlineScriptHashes(indexHtmlTemplate),
+    ...(painelNocHtmlTemplate ? csp.inlineScriptHashes(painelNocHtmlTemplate) : [])
+  ])];
+  const isProduction = Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
+  const cspNonceValue = (req, res) => {
+    if (!res.locals.cspNonce) res.locals.cspNonce = csp.createNonce();
+    return `'nonce-${res.locals.cspNonce}'`;
+  };
+  // CSP restritiva: scripts inline estaticos usam hash; o Painel NOC remonta o
+  // template em runtime com nonce por requisicao; CDN jsDelivr e WebSocket sao
+  // permitidos explicitamente. Handlers inline residuais usam script-src-attr.
   app.use(helmet({
-    contentSecurityPolicy: false,
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", ...cspHashes, cspNonceValue, 'https://cdn.jsdelivr.net'],
+        scriptSrcAttr: ["'unsafe-inline'"],
+        styleSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'],
+        imgSrc: ["'self'", 'data:', 'blob:'],
+        fontSrc: ["'self'", 'https://cdn.jsdelivr.net', 'data:'],
+        connectSrc: ["'self'", 'ws:', 'wss:'],
+        frameAncestors: ["'none'"],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        formAction: ["'self'"],
+        ...(isProduction ? { upgradeInsecureRequests: [] } : {})
+      }
+    },
     crossOriginEmbedderPolicy: false,
     crossOriginResourcePolicy: { policy: 'cross-origin' },
-    hsts: process.env.VERCEL || process.env.NODE_ENV === 'production' ? undefined : false
+    hsts: isProduction ? undefined : false
   }));
+  // Webhooks sao autenticados por assinatura HMAC e ficam fora da checagem CSRF.
+  const webhookRoutes = new Set([
+    '/api/whatsapp/webhook',
+    '/api/whatsapp/meta/webhook',
+    '/api/whatsapp/datafy/webhook'
+  ]);
+  if (wa.webhookConfig?.route) webhookRoutes.add(String(wa.webhookConfig.route).split('?')[0]);
+  app.use(createCsrfProtection({ excludedPaths: [...webhookRoutes] }));
   const whatsappSendsInProgress = new Set();
   const nocStorage = require('./lib/noc-storage');
   const server = http.createServer(app);
@@ -206,15 +391,21 @@ function createApp(options = {}) {
     if (rotasCorpoGrande.has(req.path)) return jsonParserLarge(req, res, next);
     return jsonParserDefault(req, res, next);
   });
-  app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+  app.get('/', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.type('html').send(csp.injectNonce(indexHtmlTemplate, res.locals.cspNonce));
+  });
   app.get('/logo-sentry.png', (req, res) => res.sendFile(path.join(__dirname, 'logo-sentry.png')));
   app.get('/phone-utils.js', (req, res) => {
     res.set('Cache-Control', 'public, max-age=0');
     return res.sendFile(path.join(__dirname, 'phone-utils.js'));
   });
-  const painelNocDir = fs.existsSync(path.join(__dirname, 'PAINEL NOC - CAMERAS OFFLINE'))
-    ? path.join(__dirname, 'PAINEL NOC - CAMERAS OFFLINE')
-    : path.join(__dirname, 'painel-noc');
+  if (painelNocHtmlTemplate) {
+    app.get(['/painel-noc', '/painel-noc/', '/painel-noc/index.html'], (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      res.type('html').send(painelNocHtmlTemplate);
+    });
+  }
   app.use('/painel-noc', express.static(painelNocDir));
   app.use((err, req, res, next) => {
     if (err && err.type === 'entity.parse.failed') {
@@ -225,6 +416,11 @@ function createApp(options = {}) {
     }
     next(err);
   });
+
+  // Rate limiting best-effort por instancia (serverless) antes da autenticacao.
+  const rateLimiters = createRateLimiters();
+  app.use('/api', rateLimiters.general);
+  app.use('/api', rateLimiters.sensitive);
 
   if (auth) {
     app.use('/api', (req, res, next) => {
@@ -291,21 +487,33 @@ function createApp(options = {}) {
 
   // Rota definida antes de /api/cameras/:id para não ser interpretada como ID.
   app.put('/api/cameras/bulk', async (req, res) => {
-    const ids = Array.isArray(req.body?.ids)
-      ? [...new Set(req.body.ids.map(id => String(id || '').trim()).filter(Boolean))]
-      : [];
-    const fields = Object.fromEntries(
-      Object.entries(req.body?.fields || {}).filter(([key]) => CAMERA_FIELDS.has(key))
-    );
+    if (Array.isArray(req.body?.ids) && req.body.ids.length > MAX_BULK_IDS) {
+      return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: `Informe no maximo ${MAX_BULK_IDS} IDs por requisicao` });
+    }
+    const ids = parseIds(req.body?.ids);
+    const fields = pickCameraFields(req.body?.fields);
     if (!ids.length) return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Informe ao menos um ID de câmera' });
     if (!Object.keys(fields).length) return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Informe ao menos um campo para atualizar' });
+    const errors = validateCamera(fields, true);
+    if (errors.length) return res.status(400).json({ codigo: 'VALIDATION_ERROR', erros: errors });
     if (Object.prototype.hasOwnProperty.call(fields, 'responsavel_telefone')) {
       const telefone = String(fields.responsavel_telefone || '').trim();
       if (telefone && !validCadastroPhone(telefone)) {
         return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'responsavel_telefone invalido' });
       }
+      fields.responsavel_telefone = normalizePhone(fields.responsavel_telefone);
     }
     try {
+      if (fields.status !== undefined) {
+        const cameras = await db.getCameras(req.tenantId);
+        const byId = new Map(cameras.map(camera => [String(camera.id), camera]));
+        for (const id of ids) {
+          const current = byId.get(id);
+          if (current && !canTransitionStatus(current.status, fields.status)) {
+            return invalidTransition(res, current.status, fields.status);
+          }
+        }
+      }
       let atualizadas;
       if (typeof db.updateCamerasBulk === 'function') {
         atualizadas = await db.updateCamerasBulk(ids, fields, req.tenantId);
@@ -321,9 +529,10 @@ function createApp(options = {}) {
 
   // Exclusão em lote, antes de /api/cameras/:id para não ser tratada como ID.
   app.delete('/api/cameras/bulk', async (req, res) => {
-    const ids = Array.isArray(req.body?.ids)
-      ? [...new Set(req.body.ids.map(id => String(id || '').trim()).filter(Boolean))]
-      : [];
+    if (Array.isArray(req.body?.ids) && req.body.ids.length > MAX_BULK_IDS) {
+      return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: `Informe no maximo ${MAX_BULK_IDS} IDs por requisicao` });
+    }
+    const ids = parseIds(req.body?.ids);
     if (!ids.length) return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Informe ao menos um ID de câmera' });
     try {
       let excluidas;
@@ -354,23 +563,28 @@ function createApp(options = {}) {
     if (errors.length) return res.status(400).json({ codigo: 'VALIDATION_ERROR', erros: errors });
     try {
       const normalizedId = String(req.body.id).trim();
+      const fields = pickCameraFields(req.body);
       const list = await db.getCameras(req.tenantId);
-      const exists = list.some(camera => String(camera.id) === normalizedId);
+      const existing = list.find(camera => String(camera.id) === normalizedId);
+      if (existing && fields.status !== undefined && !canTransitionStatus(existing.status, fields.status)) {
+        return invalidTransition(res, existing.status, fields.status);
+      }
       await db.upsertCamera({
-        ...req.body,
         id: normalizedId,
-        responsavel_telefone: normalizePhone(req.body.responsavel_telefone),
-        status: req.body.status || 'Pendente',
-        tentativas: req.body.tentativas === undefined ? 0 : Number(req.body.tentativas),
-        local: req.body.local || '',
-        email: req.body.email || '',
-        ultima_cobranca: req.body.ultima_cobranca || '',
-        data_resolucao: req.body.data_resolucao || '',
-        observacoes: req.body.observacoes || ''
+        camera_nome: fields.camera_nome,
+        local: fields.local || '',
+        responsavel_nome: fields.responsavel_nome,
+        responsavel_telefone: normalizePhone(fields.responsavel_telefone),
+        email: fields.email || '',
+        status: fields.status || 'Pendente',
+        tentativas: fields.tentativas === undefined ? 0 : Number(fields.tentativas),
+        ultima_cobranca: fields.ultima_cobranca || '',
+        data_resolucao: fields.data_resolucao || '',
+        observacoes: fields.observacoes || ''
       }, req.tenantId);
-      await db.ensureConsent(normalizePhone(req.body.responsavel_telefone), req.tenantId);
+      await db.ensureConsent(normalizePhone(fields.responsavel_telefone), req.tenantId);
       const camera = (await db.getCameras(req.tenantId)).find(item => String(item.id) === normalizedId);
-      return res.status(exists ? 200 : 201).json({ camera });
+      return res.status(existing ? 200 : 201).json({ camera });
     } catch (error) {
       return res.status(500).json({ erro: error.message });
     }
@@ -379,11 +593,12 @@ function createApp(options = {}) {
   app.put('/api/cameras/:id', async (req, res) => {
     const existing = (await db.getCameras(req.tenantId)).find(camera => String(camera.id) === req.params.id);
     if (!existing) return res.status(404).json({ codigo: 'NOT_FOUND', erro: 'Camera nao encontrada' });
-    const fields = Object.fromEntries(
-      Object.entries(req.body || {}).filter(([key]) => CAMERA_FIELDS.has(key))
-    );
+    const fields = pickCameraFields(req.body);
     const errors = validateCamera(fields, true);
     if (errors.length) return res.status(400).json({ codigo: 'VALIDATION_ERROR', erros: errors });
+    if (fields.status !== undefined && !canTransitionStatus(existing.status, fields.status)) {
+      return invalidTransition(res, existing.status, fields.status);
+    }
     if (Object.prototype.hasOwnProperty.call(fields, 'responsavel_telefone')) {
       fields.responsavel_telefone = normalizePhone(fields.responsavel_telefone);
     }
@@ -428,11 +643,7 @@ function createApp(options = {}) {
       return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Registro de log invalido' });
     }
     try {
-      const entry = {
-        ...req.body,
-        timestamp: req.body.timestamp || new Date().toISOString(),
-        acao: String(req.body.acao || '').trim()
-      };
+      const entry = sanitizeLogEntry(req.body);
       if (!entry.acao) return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'acao obrigatoria' });
       await db.addLog(entry, req.tenantId);
       return res.status(201).json({ log: entry });
@@ -592,10 +803,27 @@ function createApp(options = {}) {
         typeof text !== 'string' || !text.trim() || text.length > 4096) {
       return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Informe um telefone e uma mensagem valida (ate 4096 caracteres)' });
     }
+    const phone = normalizePhone(to);
+    const cameraIds = Array.isArray(req.body?.cameraIds)
+      ? req.body.cameraIds.slice(0, 50).map(id => String(id).slice(0, 120))
+      : [];
+    try {
+      // Bloqueio vale sempre. Consentimento e exigido para envios proativos
+      // vinculados a cameras (mesmo contrato de /send-options); respostas
+      // manuais no chat continuam permitidas para contatos nao bloqueados.
+      if (await db.isBlocked(phone, req.tenantId)) {
+        return res.status(403).json({ codigo: 'CONTACT_BLOCKED', erro: 'Contato bloqueado para mensagens' });
+      }
+      if (cameraIds.length && !(await db.hasConsent(phone, req.tenantId))) {
+        return res.status(403).json({ codigo: 'CONSENT_REQUIRED', erro: 'Contato sem consentimento registrado' });
+      }
+    } catch (error) {
+      return res.status(500).json({ codigo: 'CONSENT_CHECK_FAILED', erro: error.message });
+    }
     const metadata = {
       tenantId: req.tenantId || 'default',
       instanceId: String(req.body?.instanceId || 'default'),
-      cameraIds: Array.isArray(req.body?.cameraIds) ? req.body.cameraIds.slice(0, 50).map(String) : []
+      cameraIds
     };
     try {
       const result = await instanceFor(req).sendMessage(String(to), text.trim(), metadata);
@@ -772,20 +1000,9 @@ function createApp(options = {}) {
   });
   app.post('/api/templates', async (req, res) => {
     try {
-      const tpl = req.body || {};
-      if (!String(tpl.id || '').trim() || !String(tpl.nome || '').trim() || !String(tpl.corpo || '').trim()) {
-        return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Informe id, nome e corpo do modelo' });
-      }
-      if (String(tpl.corpo).length > 4096 || String(tpl.nome).length > 200 || String(tpl.id).length > 100) {
-        return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Modelo excede o limite de tamanho permitido' });
-      }
-      await db.upsertTemplate({
-        ...tpl,
-        id: String(tpl.id).trim(),
-        nome: String(tpl.nome).trim(),
-        corpo: String(tpl.corpo),
-        variaveis: String(tpl.variaveis || '')
-      }, req.tenantId);
+      const parsed = sanitizeTemplate(req.body, { requireId: true });
+      if (parsed.error) return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: parsed.error });
+      await db.upsertTemplate(parsed.template, req.tenantId);
       return res.json({ ok: true });
     } catch (error) {
       return res.status(400).json({ erro: error.message });
@@ -793,17 +1010,9 @@ function createApp(options = {}) {
   });
   app.put('/api/templates/:id', async (req, res) => {
     try {
-      const tpl = req.body || {};
-      if (!String(tpl.nome || '').trim() || !String(tpl.corpo || '').trim()) {
-        return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Informe nome e corpo do modelo' });
-      }
-      await db.upsertTemplate({
-        ...tpl,
-        id: req.params.id,
-        nome: String(tpl.nome).trim(),
-        corpo: String(tpl.corpo),
-        variaveis: String(tpl.variaveis || '')
-      }, req.tenantId);
+      const parsed = sanitizeTemplate(req.body, { idOverride: req.params.id });
+      if (parsed.error) return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: parsed.error });
+      await db.upsertTemplate(parsed.template, req.tenantId);
       return res.json({ ok: true });
     } catch (error) {
       return res.status(400).json({ erro: error.message });
@@ -821,7 +1030,15 @@ function createApp(options = {}) {
     try {
       const template = await db.getTemplate(req.params.id, req.tenantId);
       if (!template) return res.status(404).json({ codigo: 'NOT_FOUND', erro: 'Modelo nao encontrado' });
-      return res.json({ text: db.renderTemplate(template.corpo, req.body.vars || {}) });
+      const vars = {};
+      const sourceVars = req.body?.vars && typeof req.body.vars === 'object' && !Array.isArray(req.body.vars)
+        ? Object.entries(req.body.vars).slice(0, 100)
+        : [];
+      for (const [key, value] of sourceVars) {
+        if (!isPlainTextValue(value)) continue;
+        vars[String(key).slice(0, 100)] = String(value ?? '').slice(0, 2000);
+      }
+      return res.json({ text: db.renderTemplate(template.corpo, vars) });
     } catch (error) {
       return res.status(500).json({ erro: error.message });
     }
@@ -853,7 +1070,7 @@ function createApp(options = {}) {
   app.post('/api/noc/arquivos', async (req, res) => {
     try {
       const csv = typeof req.body?.csv === 'string' ? req.body.csv : '';
-      const filename = String(req.body?.nomeArquivo || 'noc-importado.csv');
+      const filename = path.basename(String(req.body?.nomeArquivo || 'noc-importado.csv')).slice(0, 200) || 'noc-importado.csv';
       const resultado = await nocStorage.saveNocFile({
         db,
         tenantId: req.tenantId || 'default',
@@ -918,9 +1135,13 @@ function createApp(options = {}) {
       if (!csv.trim()) {
         return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Envie o conteúdo do CSV em body.csv' });
       }
+      if (Buffer.byteLength(csv, 'utf8') > 12 * 1024 * 1024) {
+        return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'CSV muito grande (limite 12 MB)' });
+      }
       const tenantId = req.tenantId || 'default';
       const dryRun = req.body?.dryRun === true;
-      const summary = await syncNocCameras({ db, csvText: csv, tenantId, dryRun, sourceFile: req.body?.filename || 'upload.csv' });
+      const filename = path.basename(String(req.body?.filename || 'upload.csv')).slice(0, 200) || 'upload.csv';
+      const summary = await syncNocCameras({ db, csvText: csv, tenantId, dryRun, sourceFile: filename });
       await db.addLog({
         timestamp: new Date().toISOString(),
         camera_id: '',
@@ -952,10 +1173,11 @@ function createApp(options = {}) {
   app.post('/api/import/noc/scan', async (req, res) => {
     try {
       const { runNocDraftBot } = require('./lib/noc-import');
+      const options = { ...sanitizeNocOptions(req.body), dryRun: true };
       const preparado = await runNocDraftBot({
         db,
         tenantId: req.tenantId || 'default',
-        options: { ...(req.body || {}), dryRun: true }
+        options
       });
       return res.json({
         ok: true,
@@ -977,6 +1199,9 @@ function createApp(options = {}) {
       const { applyNocAssignments } = require('./lib/noc-import');
       const assignments = Array.isArray(req.body?.assignments) ? req.body.assignments : [];
       if (!assignments.length) return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Nenhuma atribuição NOC informada' });
+      if (assignments.length > NOC_MAX_ASSIGNMENTS) {
+        return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: `Excesso de atribuições (limite ${NOC_MAX_ASSIGNMENTS})` });
+      }
       const summary = await applyNocAssignments({
         db,
         tenantId: req.tenantId || 'default',
@@ -993,7 +1218,7 @@ function createApp(options = {}) {
     try {
       const tenantId = req.tenantId || 'default';
       const { runNocDraftBot } = require('./lib/noc-import');
-      const prepared = await runNocDraftBot({ db, tenantId, options: req.body || {} });
+      const prepared = await runNocDraftBot({ db, tenantId, options: sanitizeNocOptions(req.body) });
       // Não devolve details/pending completos: com centenas de câmeras isso
       // aumenta a resposta sem utilidade para o painel, que recarrega depois.
       const sync = { ...prepared.sync };
@@ -1032,20 +1257,20 @@ function createApp(options = {}) {
   });
 
   // --- Importação PDF: varredura para destinar/atribuir câmeras ---
-  app.post('/api/import/pdf/scan', express.json({ limit: '15mb' }), async (req, res) => {
+  app.post('/api/import/pdf/scan', async (req, res) => {
     try {
       const { scanPdfForAssignments } = require('./lib/pdf-import');
-      const pdfBase64 = String(req.body?.pdfBase64 || req.body?.base64 || '');
-      const filePath = String(req.body?.filePath || '');
-      const filename = String(req.body?.filename || 'documento.pdf');
-      if (!pdfBase64 && !filePath) {
-        return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Envie pdfBase64 (ou filePath no servidor local)' });
+      const pdfBase64 = typeof (req.body?.pdfBase64 ?? req.body?.base64) === 'string'
+        ? String(req.body?.pdfBase64 ?? req.body?.base64)
+        : '';
+      const filename = path.basename(String(req.body?.filename || 'documento.pdf')).slice(0, 200) || 'documento.pdf';
+      if (!pdfBase64.trim()) {
+        return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Envie o PDF em pdfBase64' });
       }
       const result = await scanPdfForAssignments({
         db,
         tenantId: req.tenantId || 'default',
-        base64: pdfBase64 || undefined,
-        filePath: filePath || undefined,
+        base64: pdfBase64,
         filename
       });
       return res.json({ ok: true, result });
@@ -1059,6 +1284,9 @@ function createApp(options = {}) {
       const { applyPdfAssignments } = require('./lib/pdf-import');
       const assignments = Array.isArray(req.body?.assignments) ? req.body.assignments : [];
       if (!assignments.length) return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Nenhuma atribuição informada' });
+      if (assignments.length > NOC_MAX_ASSIGNMENTS) {
+        return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: `Excesso de atribuições (limite ${NOC_MAX_ASSIGNMENTS})` });
+      }
       const summary = await applyPdfAssignments({
         db,
         tenantId: req.tenantId || 'default',

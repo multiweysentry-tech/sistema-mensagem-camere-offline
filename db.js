@@ -122,6 +122,11 @@ async function init() {
       stats TEXT NOT NULL DEFAULT '{}', payload TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS auth_events (
+      id SERIAL PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 'default',
+      email TEXT, user_id TEXT, event TEXT NOT NULL, ip TEXT, user_agent TEXT,
+      success INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+    );
   `);
 
   for (const table of DATA_TABLES) {
@@ -153,6 +158,7 @@ async function init() {
   await pool.query('CREATE INDEX IF NOT EXISTS idx_delivery_tenant_time ON message_delivery(tenant_id, created_at DESC)');
   await pool.query('CREATE INDEX IF NOT EXISTS idx_jobs_pending ON jobs(status, run_at)');
   await pool.query('CREATE INDEX IF NOT EXISTS idx_noc_arquivos_tenant_data ON noc_arquivos(tenant_id, created_at DESC)');
+  await pool.query('CREATE INDEX IF NOT EXISTS idx_auth_events_tenant_time ON auth_events(tenant_id, created_at DESC)');
 
   const tpl = await pool.query("SELECT id FROM message_templates WHERE id='cobranca_padrao' AND tenant_id='default'");
   if (tpl.rows.length === 0) {
@@ -636,6 +642,40 @@ async function getSessionByToken(tokenHash) {
 async function deleteSessionToken(tokenHash) {
   await pool.query('DELETE FROM user_sessions WHERE token_hash=$1', [tokenHash]);
 }
+async function addAuthEvent(entry = {}, tenantId = 'default') {
+  const t = tenant(entry.tenantId || tenantId);
+  await pool.query(
+    `INSERT INTO auth_events (tenant_id,email,user_id,event,ip,user_agent,success,created_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [t,
+      entry.email ? String(entry.email).slice(0, 320) : null,
+      entry.userId ? String(entry.userId).slice(0, 100) : null,
+      String(entry.event || 'unknown').slice(0, 100),
+      entry.ip ? String(entry.ip).slice(0, 100) : null,
+      entry.userAgent ? String(entry.userAgent).slice(0, 500) : null,
+      entry.success ? 1 : 0,
+      entry.createdAt || new Date().toISOString()]
+  );
+}
+async function listAuthEvents(tenantId = 'default', limit = 100) {
+  const r = await pool.query(
+    `SELECT id,tenant_id,email,user_id,event,ip,user_agent,success,created_at
+       FROM auth_events WHERE tenant_id=$1
+       ORDER BY created_at DESC, id DESC LIMIT $2`,
+    [tenant(tenantId), Math.max(1, Math.min(Number(limit) || 100, 500))]
+  );
+  return r.rows.map(row => ({
+    id: row.id,
+    tenantId: row.tenant_id,
+    email: row.email || '',
+    userId: row.user_id || '',
+    event: row.event,
+    ip: row.ip || '',
+    userAgent: row.user_agent || '',
+    success: Number(row.success) === 1,
+    createdAt: row.created_at
+  }));
+}
 
 // ---- Instancias WhatsApp ----
 async function listInstances() {
@@ -822,6 +862,7 @@ module.exports = {
   getBotConfig, setBotConfig, getReports,
   listUsers, createUser, getUserById, getUserByEmail, updateUser, deleteUser,
   createSessionToken, getSessionByToken, deleteSessionToken, deleteUserSessions,
+  addAuthEvent, listAuthEvents,
   listInstances, upsertInstance, deleteInstance,
   createJob, claimJobs, finishJob, failJob, listJobs
 };

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="csp-nonce" content="__CSP_NONCE__">
 <title>Painel de câmeras offline – Multiwey Sentry</title>
 <script>if(['127.0.0.1','localhost','::1'].includes(location.hostname))document.write('<script src="/socket.io/socket.io.js"><\/script>');</script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
@@ -1116,7 +1117,7 @@ let nocEditState=null;
 window.__nocStorageEndpoint="/api/noc/arquivos";
 let currentUser=null,authRequired=false,authError="";
 let loginNeeds2fa=false,loginDraft={email:"",password:""};
-let usersList=[],usersNotice="",twofaSetup=null;
+let usersList=[],usersNotice="",twofaSetup=null,auditEvents=[];
 const isAdmin=()=>currentUser?.role==="admin";
 let instances=[],currentInstance="default",diagData=null;
 let deliveries={},deliveryByCamera={},deliveryTimeout=15;
@@ -1452,7 +1453,7 @@ return `<div class="box"><h2>Cadastrar câmeras offline</h2>
 <label for="f-p">WhatsApp (DDI + DDD)</label><input id="f-p" value="${q(fv.p)}" placeholder="55 65 99999-0000" inputmode="numeric">
 <label for="f-id">Câmeras deste responsável (${pend.length})</label>
 <div class="send" style="margin-top:0"><input id="f-id" placeholder="Digite o ID e tecle Enter" autocomplete="off"><button class="btn" data-a="addid">Adicionar</button></div>
-<div class="chips">${pend.length?pend.map(i=>`<span class="chip">${i}<button class="x" data-a="rmid" data-r="${q(i)}" aria-label="Remover ${i}">×</button></span>`).join(""):`<span class="sim">Adicione quantas câmeras precisar. Também dá para colar vários IDs de uma vez.</span>`}</div>
+<div class="chips">${pend.length?pend.map(i=>`<span class="chip">${esc(i)}<button class="x" data-a="rmid" data-r="${q(i)}" aria-label="Remover ${q(i)}">×</button></span>`).join(""):`<span class="sim">Adicione quantas câmeras precisar. Também dá para colar vários IDs de uma vez.</span>`}</div>
 <div class="act" style="margin-top:10px"><button class="btn p" data-a="cad">Cadastrar responsável e câmeras</button></div>
 <p class="sub" style="padding:10px 0 0">Se o nome e o WhatsApp já existem, as câmeras entram no mesmo grupo. Nomes iguais com WhatsApp diferente viram usuários separados.</p></div>`}
 function nocDraftView(){
@@ -1502,7 +1503,7 @@ function loginView(){
   <h1>Acesso ao painel</h1>
   <p class="lead">Entre com a conta administradora criada no servidor.</p>
   ${authError?`<p class="note">${esc(authError)}</p>`:""}
-  <label>E-mail</label><input id="login-email" type="email" autocomplete="username" placeholder="admin@empresa.com" value="${esc(draft.email||"")}" ${loginNeeds2fa?"readonly":""}>
+  <label>E-mail</label><input id="login-email" type="email" autocomplete="username" placeholder="seu@email.com" value="${esc(draft.email||"")}" ${loginNeeds2fa?"readonly":""}>
   <label>Senha</label><input id="login-password" type="password" autocomplete="current-password" value="${esc(draft.password||"")}" ${loginNeeds2fa?"readonly":""} onkeydown="if(event.key==='Enter'&&!loginNeeds2fa)doLogin()">
   ${loginNeeds2fa?`<label>Código do autenticador (2FA)</label><input id="login-totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" onkeydown="if(event.key==='Enter')doLogin()"><p class="sub" style="padding:6px 0 0">Digite o código de 6 dígitos do seu aplicativo autenticador.</p>`:""}
   <div class="act" style="margin-top:14px"><button class="btn p" onclick="doLogin()">Entrar</button>${loginNeeds2fa?`<button class="btn s" onclick="loginNeeds2fa=false;authError='';loginDraft={};draw()">Voltar</button>`:""}</div>
@@ -1511,8 +1512,12 @@ function loginView(){
 async function loadUsers(){
  if(!isAdmin())return;
  try{
-  const data=await apiRequest("/api/auth/users");
-  usersList=Array.isArray(data)?data:[];
+  const [usersData,auditData]=await Promise.all([
+   apiRequest("/api/auth/users"),
+   apiRequest("/api/auth/audit?limit=50").catch(()=>[])
+  ]);
+  usersList=Array.isArray(usersData)?usersData:[];
+  auditEvents=Array.isArray(auditData)?auditData:[];
  }catch(e){usersNotice=`Falha ao carregar usuários: ${e.message}`}
  if(tab==="users")draw();
 }
@@ -1527,13 +1532,15 @@ function usersView(){
    <div class="gh"><b>${esc(item.name||item.email)}</b><span class="act"><span class="tag ${item.role==="admin"?"b":""}">${item.role==="admin"?"Administrador":"Somente leitura"}</span>${item.totpEnabled?`<span class="tag g">2FA ativo</span>`:""}${locked?`<span class="tag r">bloqueado</span>`:""}${self?`<span class="tag a">Você</span>`:""}</span></div>
    <p class="sub" style="padding:6px 0">${esc(item.email)}${item.lastLoginAt?` · último acesso ${esc(fmt(item.lastLoginAt))}`:""}${locked?` · bloqueado até ${esc(fmt(item.lockedUntil))}`:""}</p>
    <div class="act">
-    ${self?"":`<button class="btn s" onclick="toggleUserRole('${esc(item.id)}')">${item.role==="admin"?"Tornar somente leitura":"Tornar administrador"}</button>`}
-    <button class="btn s" onclick="resetUserPassword('${esc(item.id)}')">Redefinir senha</button>
-    ${item.totpEnabled?`<button class="btn s" onclick="resetUser2fa('${esc(item.id)}')">Desativar 2FA</button>`:""}
-    ${self?"":`<button class="btn s" onclick="deleteUser('${esc(item.id)}')">Excluir</button>`}
+    ${self?"":`<button class="btn s" data-user-action="role" data-user-id="${q(item.id)}">${item.role==="admin"?"Tornar somente leitura":"Tornar administrador"}</button>`}
+    <button class="btn s" data-user-action="password" data-user-id="${q(item.id)}">Redefinir senha</button>
+    ${item.totpEnabled?`<button class="btn s" data-user-action="reset2fa" data-user-id="${q(item.id)}">Desativar 2FA</button>`:""}
+    ${self?"":`<button class="btn s" data-user-action="delete" data-user-id="${q(item.id)}">Excluir</button>`}
    </div>
   </div>`;
  }).join("");
+ const eventLabels={login_success:"Login",login_failed:"Falha de login",login_blocked:"Login bloqueado",account_locked:"Conta bloqueada",login_2fa_failed:"Falha 2FA",password_changed:"Senha alterada",password_reset:"Senha redefinida",user_created:"Usuário criado",user_deleted:"Usuário excluído","2fa_enabled":"2FA ativado","2fa_disabled":"2FA desativado","2fa_reset":"2FA redefinido"};
+ const auditRows=auditEvents.map(ev=>`<div class="lg"><span>${esc(fmt(ev.createdAt))}</span><span>${esc(eventLabels[ev.event]||ev.event)}</span><span>${esc(ev.email||"—")}</span><span>${esc(ev.ip||"")}</span></div>`).join("")||`<div class="empty">Nenhum evento de auditoria registrado.</div>`;
  const twofa=me.totpEnabled
   ? `<p class="sub" style="padding:6px 0">2FA está ativo na sua conta. Para desativar, confirme sua senha.</p>
      <label>Senha atual</label><input id="twofa-disable-password" type="password" autocomplete="current-password">
@@ -1576,6 +1583,11 @@ function usersView(){
     <div class="gh"><b>Sessões</b></div>
     <p class="sub" style="padding:6px 0">Encerra o acesso em todos os dispositivos, inclusive neste.</p>
     <div class="act"><button class="btn s" onclick="logoutAll()">Sair de todos os dispositivos</button></div>
+   </div>
+   <div class="box" style="margin-top:16px">
+    <div class="gh"><b>Auditoria de acesso</b></div>
+    <p class="sub" style="padding:6px 0">Últimos eventos de autenticação e gestão de contas deste ambiente.</p>
+    ${auditRows}
    </div>
   </div>
  </div>`;
@@ -1709,7 +1721,7 @@ function diagView(){
  const rows=jobs.map(j=>`<div class="lg"><span>${esc(j.kind)}</span><span>${esc(j.status)}</span><span>${esc(j.tenant_id||"")}</span><span>${esc(j.last_error||"")}</span></div>`).join("")||`<div class="empty">Nenhuma tarefa na fila.</div>`;
  const inst=instances.map(i=>`<div class="lg"><span>${esc(i.label||i.instanceId)}</span><span>${esc(i.status)}</span><span>${esc(i.phone||"—")}</span><span>${i.reconnectAttempts?esc(i.reconnectAttempts)+" tentativas":""}</span></div>`).join("")||`<div class="empty">Nenhuma instância.</div>`;
  return `<h1>Diagnóstico</h1><p class="lead">${TABS.find(x=>x.k===tab).d}</p>
- <div class="kpis"><div class="kpi"><b>${esc(d.health?.status||"—")}</b><span>API</span></div><div class="kpi"><b>${d.health?.cameras??"—"}</b><span>câmeras no banco</span></div><div class="kpi"><b>${esc(d.health?.storage||"postgres")}</b><span>armazenamento</span></div><div class="kpi"><b>${jobs.filter(j=>j.status==="failed").length}</b><span>tarefas falhadas</span></div></div>
+ <div class="kpis"><div class="kpi"><b>${esc(d.health?.status||"—")}</b><span>API</span></div><div class="kpi"><b>${Number.isFinite(Number(d.health?.cameras))?Number(d.health?.cameras):"—"}</b><span>câmeras no banco</span></div><div class="kpi"><b>${esc(d.health?.storage||"postgres")}</b><span>armazenamento</span></div><div class="kpi"><b>${jobs.filter(j=>j.status==="failed").length}</b><span>tarefas falhadas</span></div></div>
  <div class="box" style="margin-bottom:16px"><h2>Instâncias</h2>${inst}</div>
  <div class="box"><h2>Fila persistente (últimas tarefas)</h2>${rows}</div>`;
 }
@@ -1723,9 +1735,9 @@ function instancesView(){
   return `<div class="grp" style="border-left-color:${active?'var(--brand)':'var(--line)'}"><div class="gh"><b>${esc(i.label||i.instanceId)}</b>${tag}</div>
   <div class="sub" style="padding:5px 0 0">${esc(i.instanceId)} · ${esc(i.phone||"sem número")}${i.error?` · ${esc(i.error)}`:""}</div>
   <div class="act" style="margin-top:10px">
-   <button class="btn s" onclick="selectInstance('${q(i.instanceId)}')">Selecionar</button>
-   ${waState.remote?"":status==="open"?`<button class="btn s" onclick="instanceAction('disconnect','${q(i.instanceId)}')">Desconectar</button>`:`<button class="btn s p" onclick="instanceAction('connect','${q(i.instanceId)}')">Conectar</button><button class="btn s" onclick="instanceAction('qr','${q(i.instanceId)}')">Novo QR</button>`}
-   ${waState.remote?"":`<button class="btn s" onclick="instanceAction('delete','${q(i.instanceId)}')">Excluir sessão</button>`}
+   <button class="btn s" data-inst-action="select" data-inst-id="${q(i.instanceId)}">Selecionar</button>
+   ${waState.remote?"":status==="open"?`<button class="btn s" data-inst-action="disconnect" data-inst-id="${q(i.instanceId)}">Desconectar</button>`:`<button class="btn s p" data-inst-action="connect" data-inst-id="${q(i.instanceId)}">Conectar</button><button class="btn s" data-inst-action="qr" data-inst-id="${q(i.instanceId)}">Novo QR</button>`}
+   ${waState.remote?"":`<button class="btn s" data-inst-action="delete" data-inst-id="${q(i.instanceId)}">Excluir sessão</button>`}
   </div>
   ${active&&i.qr?`<p style="margin:12px 0 4px"><img src="${esc(i.qr)}" alt="QR Code" style="max-width:200px;border:1px solid var(--line);border-radius:8px"></p><p class="sub">Escaneie no WhatsApp → Dispositivos conectados → Conectar dispositivo.</p>`:""}
   </div>`;
@@ -1804,7 +1816,7 @@ function waView(){
    ${datafyBox}`;
  }
 
- const convList = waConversations.map(c=>`<button class="grp" data-open-jid="${q(c.jid)}" style="cursor:pointer;margin-bottom:8px;width:100%;text-align:left;color:var(--ink)"><div class="gh"><b>${esc(c.name||c.jid)}</b><span>${c.unread?`<span class="tag r">${c.unread} não lida(s)</span>`:""}</span></div><div class="sub" style="padding:4px 0 0">${esc((c.lastMessage||"").slice(0,60))}</div></button>`).join("") || `<div class="empty">Nenhuma conversa ainda.</div>`;
+ const convList = waConversations.map(c=>`<button class="grp" data-open-jid="${q(c.jid)}" style="cursor:pointer;margin-bottom:8px;width:100%;text-align:left;color:var(--ink)"><div class="gh"><b>${esc(c.name||c.jid)}</b><span>${Number(c.unread)>0?`<span class="tag r">${Number(c.unread)||0} não lida(s)</span>`:""}</span></div><div class="sub" style="padding:4px 0 0">${esc((c.lastMessage||"").slice(0,60))}</div></button>`).join("") || `<div class="empty">Nenhuma conversa ainda.</div>`;
  const chat = waActiveJid ? `<div class="box"><h2>${esc(waActiveJid)}</h2><div class="chat" style="max-height:320px">${waMessages.map(m=>`<div class="m ${m.direction==='out'?'tec':''}"><small>${m.direction==='out'?'Você':'Contato'} ${new Date(m.time).toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"})}</small>${esc(m.text)}</div>`).join("")}</div><div class="send"><input id="wa-input" placeholder="Escreva uma mensagem..." onkeydown="if(event.key==='Enter')sendWaMsg()"><button class="btn p" onclick="sendWaMsg()">Enviar</button></div></div>` : `<div class="empty">Selecione uma conversa para responder.</div>`;
  const connectionControls=waState.provider==="meta"
   ? `<p class="lead">WhatsApp Cloud API (Meta) configurada. Entregas e respostas chegam pelo webhook.</p>`
@@ -1890,31 +1902,33 @@ function repView(){
  const r=reportData||{};
  const counts=r.counts||{};
  const entregas=r.entregas||{};
- const abertas=(Number(counts['Pendente']||0)+Number(counts['Aguardando resposta']||0)+Number(counts['Verificando']||0)+Number(counts['Suporte']||0)+Number(counts['Aguardando validacao']||0));
- const taxa=r.total?Math.round((Number(counts['Resolvido']||0)/r.total)*100):0;
+ const num=v=>Number.isFinite(Number(v))?Number(v):0;
+ const total=num(r.total);
+ const abertas=(num(counts['Pendente'])+num(counts['Aguardando resposta'])+num(counts['Verificando'])+num(counts['Suporte'])+num(counts['Aguardando validacao']));
+ const taxa=total?Math.round((num(counts['Resolvido'])/total)*100):0;
  const kpis=`<div class="kpis">
-  <div class="kpi"><b>${r.total||0}</b><span>câmeras total</span></div>
+  <div class="kpi"><b>${total}</b><span>câmeras total</span></div>
   <div class="kpi"><b>${abertas}</b><span>em aberto</span></div>
-  <div class="kpi"><b>${counts['Resolvido']||0}</b><span>resolvidas</span></div>
+  <div class="kpi"><b>${num(counts['Resolvido'])}</b><span>resolvidas</span></div>
   <div class="kpi"><b>${taxa}%</b><span>taxa de resolução</span></div>
-  <div class="kpi"><b>${r.tempoMedioHoras??'—'}${r.tempoMedioHoras==null?'':'h'}</b><span>tempo médio</span></div>
-  <div class="kpi"><b>${r.tempoMaxHoras??'—'}${r.tempoMaxHoras==null?'':'h'}</b><span>tempo máx.</span></div>
-  <div class="kpi"><b>${r.cobrancasEnviadas||0}</b><span>cobranças enviadas</span></div>
-  <div class="kpi"><b>${r.respostasRecebidas||0}</b><span>respostas recebidas</span></div>
-  <div class="kpi"><b>${r.escalonamentos||0}</b><span>escalonamentos</span></div>
-  <div class="kpi"><b>${r.erros||0}</b><span>erros/falhas</span></div>
-  <div class="kpi"><b>${r.enviadasHoje||0}</b><span>msgs enviadas 24h</span></div>
-  <div class="kpi"><b>${r.recebidasHoje||0}</b><span>msgs recebidas 24h</span></div>
+  <div class="kpi"><b>${r.tempoMedioHoras==null?'—':num(r.tempoMedioHoras)+'h'}</b><span>tempo médio</span></div>
+  <div class="kpi"><b>${r.tempoMaxHoras==null?'—':num(r.tempoMaxHoras)+'h'}</b><span>tempo máx.</span></div>
+  <div class="kpi"><b>${num(r.cobrancasEnviadas)}</b><span>cobranças enviadas</span></div>
+  <div class="kpi"><b>${num(r.respostasRecebidas)}</b><span>respostas recebidas</span></div>
+  <div class="kpi"><b>${num(r.escalonamentos)}</b><span>escalonamentos</span></div>
+  <div class="kpi"><b>${num(r.erros)}</b><span>erros/falhas</span></div>
+  <div class="kpi"><b>${num(r.enviadasHoje)}</b><span>msgs enviadas 24h</span></div>
+  <div class="kpi"><b>${num(r.recebidasHoje)}</b><span>msgs recebidas 24h</span></div>
  </div>`;
  const ordem=["Pendente","Aguardando resposta","Verificando","Suporte","Aguardando validacao","Resolvido"];
  const cores={Pendente:"var(--red)",'Aguardando resposta':"var(--amb)",Verificando:"var(--blu)",Suporte:"#7c5cff",'Aguardando validacao':"#f59e0b",Resolvido:"var(--grn)"};
- const sts=ordem.map(k=>{const v=Number(counts[k]||0);const pct=r.total?Math.max(v/r.total*100,v?2:0):0;return `<div class="rk"><span>${esc(k)}</span><i style="width:${pct}%;background:${cores[k]||'var(--brand)'}"></i><b>${v}</b></div>`}).join("");
+ const sts=ordem.map(k=>{const v=num(counts[k]);const pct=total?Math.max(v/total*100,v?2:0):0;return `<div class="rk"><span>${esc(k)}</span><i style="width:${pct}%;background:${cores[k]||'var(--brand)'}"></i><b>${v}</b></div>`}).join("");
  const entregaRows=[["Pendente","pendente"],["Enviada","enviada"],["Entregue","entregue"],["Lida","lida"],["Falhou","falhou"]].map(([label,key])=>{
-  const v=Number(entregas[key]||0); const totalEnt=Object.values(entregas).reduce((a,b)=>a+Number(b||0),0);
+  const v=num(entregas[key]); const totalEnt=Object.values(entregas).reduce((a,b)=>a+num(b),0);
   return `<div class="rk"><span>${label}</span><i style="width:${totalEnt?Math.max(v/totalEnt*100,v?2:0):0}%;background:var(--brand)"></i><b>${v}</b></div>`;
  }).join("");
- const respRows=(r.responsaveisTop||[]).map(item=>`<tr><td>${esc(item.responsavel)}</td><td>${esc(item.telefone||"—")}</td><td>${item.total}</td><td>${item.abertas}</td><td>${item.resolvidas}</td><td>${item.atrasadas}</td></tr>`).join("");
- const antigas=(r.camerasAbertasAntigas||[]).map(c=>`<tr><td>${esc(c.nome)}</td><td>${esc(c.responsavel||"—")}</td><td>${esc(c.status)}</td><td>${c.horasAberta==null?"—":c.horasAberta+"h"}</td></tr>`).join("");
+ const respRows=(r.responsaveisTop||[]).map(item=>`<tr><td>${esc(item.responsavel)}</td><td>${esc(item.telefone||"—")}</td><td>${num(item.total)}</td><td>${num(item.abertas)}</td><td>${num(item.resolvidas)}</td><td>${num(item.atrasadas)}</td></tr>`).join("");
+ const antigas=(r.camerasAbertasAntigas||[]).map(c=>`<tr><td>${esc(c.nome)}</td><td>${esc(c.responsavel||"—")}</td><td>${esc(c.status)}</td><td>${c.horasAberta==null?"—":num(c.horasAberta)+"h"}</td></tr>`).join("");
  const atividades=(r.atividadesRecentes||[]).map(a=>`<tr><td>${esc(String(a.timestamp||"").replace("T"," ").slice(0,16))}</td><td>${esc(a.acao||"")}</td><td>${esc(a.camera||"—")}</td><td>${esc(a.detalhe||"")}</td></tr>`).join("");
  return `<h1>Relatórios</h1><p class="lead">${T.d}</p>
  ${kpis}
@@ -1986,7 +2000,7 @@ function botCfgView(){
  const cfg=botCfg||{};
  const fields=[{k:'billing_hour',l:'Hora do aviso de câmeras offline (0-23)'},{k:'maintenance_hour',l:'Hora do lembrete (0-23)'},{k:'auto_mode',l:'Modo automático (true/false)'},{k:'max_attempts',l:'Limite de tentativas'},{k:'business_hours_start',l:'Início horário comercial'},{k:'business_hours_end',l:'Fim horário comercial'}];
  const inputs=fields.map(f=>`<label>${f.l}</label><input name="${f.k}" value="${esc(cfg[f.k]||'')}" form="botcfg-form">`).join("");
- const contactList=cams.filter((camera,index,list)=>list.findIndex(item=>phoneKey(item.responsavel_telefone)===phoneKey(camera.responsavel_telefone))===index).map(camera=>{const key=phoneKey(camera.responsavel_telefone);const phone=PU.normalizarContato(camera.responsavel_telefone);const optedIn=consentList.some(item=>phoneKey(item.phone)===key&&item.opted_in);return `<div class="act" style="justify-content:space-between;border-top:1px solid var(--line);padding:8px 0"><span>${esc(camera.responsavel_nome)} · ${esc(phone)}</span><button class="btn s" onclick="setContactConsent('${q(phone)}',${!optedIn})">${optedIn?"Desativar bot":"Registrar consentimento"}</button></div>`}).join("")||`<div class="empty">Cadastre responsáveis para gerenciar consentimentos.</div>`;
+ const contactList=cams.filter((camera,index,list)=>list.findIndex(item=>phoneKey(item.responsavel_telefone)===phoneKey(camera.responsavel_telefone))===index).map(camera=>{const key=phoneKey(camera.responsavel_telefone);const phone=PU.normalizarContato(camera.responsavel_telefone);const optedIn=consentList.some(item=>phoneKey(item.phone)===key&&item.opted_in);return `<div class="act" style="justify-content:space-between;border-top:1px solid var(--line);padding:8px 0"><span>${esc(camera.responsavel_nome)} · ${esc(phone)}</span><button class="btn s" data-consent-phone="${q(phone)}" data-consent-opt="${optedIn?"0":"1"}">${optedIn?"Desativar bot":"Registrar consentimento"}</button></div>`}).join("")||`<div class="empty">Cadastre responsáveis para gerenciar consentimentos.</div>`;
 
  let pdfBox = `<div class="box" style="max-width:920px;margin-top:16px">
   <h2>Destinar câmeras por PDF (bot de varredura)</h2>
@@ -2011,10 +2025,10 @@ function botCfgView(){
   }).join("") || `<tr><td colspan="7" class="empty">Nenhuma câmera encontrada no PDF.</td></tr>`;
   pdfBox += `
   <div class="kpis" style="margin-top:12px">
-    <div class="kpi"><b>${pdfScan.pages||0}</b><span>páginas</span></div>
-    <div class="kpi"><b>${pdfScan.detected||0}</b><span>câmeras detectadas</span></div>
-    <div class="kpi"><b>${pdfScan.proposed||0}</b><span>com sugestão</span></div>
-    <div class="kpi"><b>${pdfScan.detectedOnly||0}</b><span>só detectadas</span></div>
+    <div class="kpi"><b>${Number(pdfScan.pages)||0}</b><span>páginas</span></div>
+    <div class="kpi"><b>${Number(pdfScan.detected)||0}</b><span>câmeras detectadas</span></div>
+    <div class="kpi"><b>${Number(pdfScan.proposed)||0}</b><span>com sugestão</span></div>
+    <div class="kpi"><b>${Number(pdfScan.detectedOnly)||0}</b><span>só detectadas</span></div>
   </div>
   <div style="overflow:auto;margin-top:10px"><table class="tbl" style="min-width:980px"><thead><tr><th></th><th>Câmera</th><th>Atual</th><th>Novo responsável</th><th>Novo telefone</th><th>Novo local/destino</th><th>Confiança</th></tr></thead><tbody>${rows}</tbody></table></div>
   <details style="margin-top:10px"><summary style="cursor:pointer">Ver texto extraído do PDF (prévia)</summary><pre style="white-space:pre-wrap;background:#f8fafc;border:1px solid var(--line);padding:10px;border-radius:10px;max-height:240px;overflow:auto">${esc(pdfScan.textPreview||'')}</pre></details>`;
@@ -2036,7 +2050,7 @@ async function setConsentUI(){ const ph=PU.normalizarContato(document.getElement
 function blockView(){
  const T=TABS.find(x=>x.k===tab);
  const bl=blockData.blocklist||[];
- const list=bl.map(b=>`<div class="grp" style="margin-bottom:8px"><div class="gh"><b>${esc(b.phone)}</b><span class="tag r">bloqueado</span></div><div class="sub" style="padding:4px 0 0">${esc(b.reason||"—")} · ${esc(b.created_at||"")}</div><div class="act" style="margin-top:8px"><button class="btn s" onclick="unblockPhone('${q(b.phone)}')">Desbloquear</button></div></div>`).join("")||`<div class="empty">Nenhum contato bloqueado.</div>`;
+ const list=bl.map(b=>`<div class="grp" style="margin-bottom:8px"><div class="gh"><b>${esc(b.phone)}</b><span class="tag r">bloqueado</span></div><div class="sub" style="padding:4px 0 0">${esc(b.reason||"—")} · ${esc(b.created_at||"")}</div><div class="act" style="margin-top:8px"><button class="btn s" data-unblock-phone="${q(b.phone)}">Desbloquear</button></div></div>`).join("")||`<div class="empty">Nenhum contato bloqueado.</div>`;
  return `<h1>Bloqueio e Consentimento</h1><p class="lead">${T.d}</p>
  <div class="two">
   <div>
@@ -2111,7 +2125,17 @@ function montarPainelNOC(){
  }
  window.__nocRoot=shadow;
  const montagem=++nocPainelMontadoEm;
-  try{ if(codigo)new Function(codigo)(); } finally{ delete window.__nocRoot; }
+  try{
+   if(codigo){
+    const nonceMeta=document.querySelector('meta[name="csp-nonce"]');
+    const nonce=nonceMeta?nonceMeta.getAttribute("content")||"":"";
+    const script=document.createElement("script");
+    if(nonce)script.setAttribute("nonce",nonce);
+    script.textContent="(function(){\n"+codigo+"\n})();";
+    document.head.appendChild(script);
+    script.remove();
+   }
+  } finally{ delete window.__nocRoot; }
   restaurarUltimoArquivoNOC(montagem);
 }
 function view(){
@@ -2126,7 +2150,7 @@ function view(){
  if(tab==="reports")return repView();
  if(tab==="botconfig")return botCfgView();
  if(tab==="blocklist")return blockView();
- if(tab==="dash"){ setTimeout(()=>{ fetch("/api/reports").then(r=>r.json()).then(d=>{ const el=document.getElementById("dash-extra"); if(el) el.innerHTML=`<div class="kpi"><b>${d.enviadasHoje||0}</b><span>msgs enviadas hoje</span></div><div class="kpi"><b>${d.recebidasHoje||0}</b><span>msgs recebidas hoje</span></div><div class="kpi"><b>${d.clientesAguardando||0}</b><span>clientes aguardando</span></div><div class="kpi"><b>${d.cobrancasEnviadas||0}</b><span>cobranças enviadas</span></div><div class="kpi"><b>${d.erros||0}</b><span>erros</span></div>`; }); },50); return dash(); }
+ if(tab==="dash"){ setTimeout(()=>{ fetch("/api/reports").then(r=>r.json()).then(d=>{ const el=document.getElementById("dash-extra"); if(el){ const n=v=>Number.isFinite(Number(v))?Number(v):0; el.innerHTML=`<div class="kpi"><b>${n(d.enviadasHoje)}</b><span>msgs enviadas hoje</span></div><div class="kpi"><b>${n(d.recebidasHoje)}</b><span>msgs recebidas hoje</span></div><div class="kpi"><b>${n(d.clientesAguardando)}</b><span>clientes aguardando</span></div><div class="kpi"><b>${n(d.cobrancasEnviadas)}</b><span>cobranças enviadas</span></div><div class="kpi"><b>${n(d.erros)}</b><span>erros</span></div>`; } }); },50); return dash(); }
  const kp=`<div class="kpis"><div class="kpi"><b>${cams.filter(c=>c.status!=="resolvido").length}</b><span>câmeras offline</span></div><div class="kpi"><b>${new Set(cams.filter(c=>c.status!=="resolvido").map(c=>c.resp)).size}</b><span>responsáveis</span></div><div class="kpi"><b>${cams.filter(c=>c.status==="resolvido").length}</b><span>resolvidas</span></div></div>`;
  let list=ks.length?ks.map(r=>card(tab,r,g[r])).join(""):`<div class="empty">Nada por aqui. ${tab==="offline"?"Cadastre uma câmera ao lado para começar.":"Quando houver movimento, os grupos aparecem nesta aba."}</div>`;
  const side=tab==="offline"?`<div>${form()}<div style="height:16px"></div>${nocDraftView()}<div style="height:16px"></div>${preview()}</div>`:"";
@@ -2200,6 +2224,10 @@ window.addEventListener("noc:baixa",async e=>{
 });
 document.addEventListener("click",async e=>{
 const conversation=e.target.closest("[data-open-jid]");if(conversation)return loadMessages(conversation.dataset.openJid);
+const consentBtn=e.target.closest("[data-consent-phone]");if(consentBtn)return setContactConsent(consentBtn.dataset.consentPhone,consentBtn.dataset.consentOpt==="1");
+const unblockBtn=e.target.closest("[data-unblock-phone]");if(unblockBtn)return unblockPhone(unblockBtn.dataset.unblockPhone);
+const userBtn=e.target.closest("[data-user-action]");if(userBtn){const action=userBtn.dataset.userAction,id=userBtn.dataset.userId;if(action==="role")return toggleUserRole(id);if(action==="password")return resetUserPassword(id);if(action==="reset2fa")return resetUser2fa(id);if(action==="delete")return deleteUser(id)}
+const instBtn=e.target.closest("[data-inst-action]");if(instBtn){const action=instBtn.dataset.instAction,id=instBtn.dataset.instId;if(action==="select")return selectInstance(id);return instanceAction(action,id)}
 const template=e.target.closest("[data-template-id]");if(template){tplActive=template.dataset.templateId;return draw()}
 const removeTemplate=e.target.closest("[data-template-delete]");if(removeTemplate)return deleteTemplate(removeTemplate.dataset.templateDelete);
  const n=e.target.closest("nav button");if(n)return go(n.dataset.k);
