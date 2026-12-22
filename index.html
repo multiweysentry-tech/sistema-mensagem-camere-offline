@@ -1203,7 +1203,7 @@ async function doLogout(){
 }
 async function afterLogin(){
  if(currentUser?.mustChangePassword){draw();return}
- await Promise.allSettled([loadFromApi(),loadInstances(),loadConversations(),loadWaStatus(),loadDeliveries(),loadDiag()]);
+ await Promise.allSettled([loadFromApi(),loadInstances(),loadConversations(),loadWaStatus(),loadDeliveries(),loadDiag(),loadTemplates()]);
  draw();
 }
 async function loadFromApi(){
@@ -1300,7 +1300,10 @@ async function sendGroupMessage(resp){
  const consent=await apiRequest(`/api/consent/${encodeURIComponent(phone)}`);
  if(!consent.opted_in)throw new Error("Este contato ainda não autorizou mensagens automáticas");
  const cameras=group.map(c=>`• ${c.camera_nome||c.id}`).join("\n");
- const text=`Olá, ${group[0].nome||resp}!\nO Sentry identificou estas câmeras offline:\n${cameras}\n\nComo prefere prosseguir? Toque em uma opção abaixo para atualizar o status.`;
+ const offlineTpl=findOfflineTemplate();
+ const text=offlineTpl&&String(offlineTpl.corpo||"").trim()
+  ?renderOfflineTemplate(offlineTpl.corpo,group[0].nome||resp,cameras)
+  :`Olá, ${group[0].nome||resp}!\nO Sentry identificou estas câmeras offline:\n${cameras}\n\nComo prefere prosseguir? Toque em uma opção abaixo para atualizar o status.`;
  const result=await apiRequest("/api/whatsapp/send-options",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({to:phone,text,footer:"Escolha uma opção. PARAR encerra as mensagens.",instanceId:currentInstance,cameraIds:group.map(c=>c.id)})});
  const timestamp=new Date().toISOString();
  if(result.deliveryStatus==="pendente"){
@@ -1472,7 +1475,11 @@ function groupEditor(r,list){
 }
 function preview(){
  const g=groups("offline"),r=Object.keys(g)[0]||"Mercado Boa Vista",l=(g[r]||[{id:"CAM-0412"},{id:"CAM-0413"}]).map(c=>"• "+(c.camera_nome||c.id)).join("\n");
- return `<div class="box"><h2>Prévia da mensagem ao cliente</h2><div class="phone"><div class="bub">Olá, ${esc(g[r]?.[0]?.nome||r)}.\nO Sentry identificou que estas câmeras estão offline:\n${esc(l)}\n\nComo prefere prosseguir? Toque em uma opção para atualizar o status.</div><div class="act" style="padding:8px 0 0"><span class="tag b">Estou verificando</span><span class="tag b">Preciso de suporte</span><span class="tag b">Já resolvi</span></div></div><p class="sub" style="padding:10px 0 0">Estas são as opções clicáveis que o cliente receberá no WhatsApp.</p></div>`
+ const offlineTpl=findOfflineTemplate();
+ const customBody=offlineTpl&&String(offlineTpl.corpo||"").trim()?renderOfflineTemplate(offlineTpl.corpo,g[r]?.[0]?.nome||r,l):"";
+ const fallback=`Olá, ${esc(g[r]?.[0]?.nome||r)}.\nO Sentry identificou que estas câmeras estão offline:\n${esc(l)}\n\nComo prefere prosseguir? Toque em uma opção para atualizar o status.`;
+ const body=customBody?esc(customBody):fallback;
+ return `<div class="box"><h2>Prévia da mensagem ao cliente</h2><div class="phone"><div class="bub">${body}</div><div class="act" style="padding:8px 0 0"><span class="tag b">Estou verificando</span><span class="tag b">Preciso de suporte</span><span class="tag b">Já resolvi</span></div></div><p class="sub" style="padding:10px 0 0">Estas são as opções clicáveis que o cliente receberá no WhatsApp.${offlineTpl?` Mensagem definida pelo modelo <b>${esc(offlineTpl.id)}</b> na aba Modelos.`:" Cadastre o modelo cobranca_padrao na aba Modelos para personalizar esta mensagem."}</p></div>`
 }
 function form(){const rs=[...new Set(cams.map(respNome))].map(n=>`<option value="${q(n)}">`).join("");
 return `<div class="box"><h2>Cadastrar câmeras offline</h2>
@@ -1932,7 +1939,18 @@ function waView(){
 let waTemplates=[];
 let tplActive=null;
 let tplVars={};
-async function loadTemplates(){try{waTemplates=await apiRequest("/api/templates");if(tab==="templates")draw()}catch(e){toast(`Falha ao carregar modelos: ${e.message}`)}}
+const OFFLINE_TEMPLATE_ID="cobranca_padrao";
+function findOfflineTemplate(){
+ const list=Array.isArray(waTemplates)?waTemplates:[];
+ return list.find(t=>t&&(t.id===OFFLINE_TEMPLATE_ID||String(t.id||"").endsWith("::"+OFFLINE_TEMPLATE_ID)))||null;
+}
+function renderOfflineTemplate(corpo,nome,cameras){
+ let out=String(corpo||"");
+ const vars={nome_cliente:nome,lista_cameras:cameras,responsavel:nome,cameras};
+ for(const [key,value] of Object.entries(vars))out=out.split(`{${key}}`).join(String(value??""));
+ return out;
+}
+async function loadTemplates(){try{waTemplates=await apiRequest("/api/templates");if(tab==="templates"||tab==="offline")draw()}catch(e){toast(`Falha ao carregar modelos: ${e.message}`)}}
 async function saveTemplate(){const id=document.getElementById("tpl-id").value.trim();const nome=document.getElementById("tpl-nome").value.trim();const corpo=document.getElementById("tpl-corpo").value;if(!id||!nome||!corpo)return toast("Preencha id, nome e corpo");try{await apiRequest("/api/templates",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,nome,corpo,variaveis:document.getElementById("tpl-vars").value.trim()})});toast("Modelo salvo");await loadTemplates()}catch(e){toast(`Falha ao salvar: ${e.message}`)}}
 async function deleteTemplate(id){try{await apiRequest("/api/templates/"+encodeURIComponent(id),{method:"DELETE"});toast("Modelo excluído");await loadTemplates()}catch(e){toast(`Falha ao excluir: ${e.message}`)}}
 async function saveTemplateEdit(){const id=tplActive;if(!id)return;const nome=document.getElementById("tpl-edit-nome")?.value.trim();const corpo=document.getElementById("tpl-edit-corpo")?.value;const variaveis=document.getElementById("tpl-edit-vars")?.value.trim();if(!nome||!corpo)return toast("Preencha nome e corpo");try{await apiRequest("/api/templates/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({nome,corpo,variaveis})});toast("Modelo atualizado");await loadTemplates()}catch(e){toast(`Falha ao atualizar: ${e.message}`)}}
@@ -1946,6 +1964,7 @@ function tplView(){
   <label>Nome</label><input id="tpl-edit-nome" value="${esc(active.nome)}">
   <label>Corpo do modelo</label><textarea id="tpl-edit-corpo" rows="6">${esc(active.corpo)}</textarea>
   <label>Variáveis (separadas por vírgula)</label><input id="tpl-edit-vars" value="${esc(active.variaveis||"")}">
+  ${(active.id===OFFLINE_TEMPLATE_ID||String(active.id||"").endsWith("::"+OFFLINE_TEMPLATE_ID))?`<p class="sub" style="padding:8px 0 0">Este modelo é usado como mensagem pré-definida na aba <b>Offline</b> (prévia, envio manual e bots). Variáveis disponíveis: <b>{nome_cliente}</b> e <b>{lista_cameras}</b>.</p>`:""}
   <div style="margin-top:10px">${vars.map(v=>`<label>${esc(v)}</label><input class="tpl-var" data-key="${q(v)}" placeholder="valor de ${esc(v)}">`).join("")}</div>
   <div class="act" style="margin-top:10px"><button class="btn p" onclick="saveTemplateEdit()">Salvar edição</button><button class="btn" onclick="renderTemplate()">Pré-visualizar</button><button class="btn" data-template-delete="${q(active.id)}">Excluir</button></div>
   <div class="phone" style="margin-top:12px"><div class="bub" id="tpl-preview">Clique em pré-visualizar...</div></div>
@@ -2268,7 +2287,7 @@ function draw(){
   if(tab==="painelnoc")montarPainelNOC();
  if(keep&&$("#"+CSS.escape(keep))){const e=$("#"+CSS.escape(keep));if(val!==undefined)e.value=val}
 }
-function go(k){tab=k;history.replaceState(null,"","#"+k);draw();if(k==="instances"){loadInstances()}if(k==="diag"){loadDiag()}if(k==="whatsapp"){loadConversations();loadWaStatus()}if(k==="templates")loadTemplates();if(k==="reports")loadReports();if(k==="botconfig")loadBotCfg();if(k==="blocklist")loadBlockData();if(k==="users")loadUsers()}
+function go(k){tab=k;history.replaceState(null,"","#"+k);draw();if(k==="offline"){loadTemplates()}if(k==="instances"){loadInstances()}if(k==="diag"){loadDiag()}if(k==="whatsapp"){loadConversations();loadWaStatus()}if(k==="templates")loadTemplates();if(k==="reports")loadReports();if(k==="botconfig")loadBotCfg();if(k==="blocklist")loadBlockData();if(k==="users")loadUsers()}
 function applyHash(){
  const initial=(location.hash||"").replace("#","");
  if(TABS.some(t=>t.k===initial)){tab=initial;draw();}

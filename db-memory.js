@@ -4,6 +4,8 @@
 const { normalizarContato } = require('./phone-utils');
 
 const mode = 'memory';
+const OFFLINE_TEMPLATE_LEGACY_BODY = 'Olá, {nome_cliente}!\nO Sentry identificou que estas câmeras estão offline:\n{lista_cameras}\n\nO que você prefere fazer?\n1. Estou analisando\n2. Preciso falar com técnico\n3. Já resolvi';
+const OFFLINE_TEMPLATE_BODY = 'Olá, {nome_cliente}!\nO Sentry identificou que estas câmeras estão offline:\n{lista_cameras}\n\nComo prefere prosseguir? Toque em uma opção abaixo para atualizar o status.';
 
 const state = {
   cameras: new Map(),
@@ -52,9 +54,17 @@ async function init() {
       id: 'cobranca_padrao',
       tenant_id: 'default',
       nome: 'Cobrança de câmeras offline',
-      corpo: 'Olá, {nome_cliente}!\nO Sentry identificou que estas câmeras estão offline:\n{lista_cameras}\n\nO que você prefere fazer?\n1. Estou analisando\n2. Preciso falar com técnico\n3. Já resolvi',
+      corpo: OFFLINE_TEMPLATE_BODY,
       variaveis: 'nome_cliente,lista_cameras',
       created_at: now,
+      updated_at: now
+    });
+  } else if (state.templates.get('cobranca_padrao').corpo === OFFLINE_TEMPLATE_LEGACY_BODY) {
+    const current = state.templates.get('cobranca_padrao');
+    state.templates.set('cobranca_padrao', {
+      ...current,
+      corpo: OFFLINE_TEMPLATE_BODY,
+      variaveis: 'nome_cliente,lista_cameras',
       updated_at: now
     });
   }

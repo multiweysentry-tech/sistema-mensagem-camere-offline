@@ -3,6 +3,9 @@ const { getConfig } = require('./db-config');
 const { normalizarNumeroWhatsapp, normalizarContato } = require('./phone-utils');
 const { log } = require('./logger');
 
+const OFFLINE_TEMPLATE_LEGACY_BODY = 'Olá, {nome_cliente}!\nO Sentry identificou que estas câmeras estão offline:\n{lista_cameras}\n\nO que você prefere fazer?\n1. Estou analisando\n2. Preciso falar com técnico\n3. Já resolvi';
+const OFFLINE_TEMPLATE_BODY = 'Olá, {nome_cliente}!\nO Sentry identificou que estas câmeras estão offline:\n{lista_cameras}\n\nComo prefere prosseguir? Toque em uma opção abaixo para atualizar o status.';
+
 const config = getConfig();
 const pool = new Pool({
   ...config,
@@ -162,13 +165,18 @@ async function init() {
   await pool.query('CREATE INDEX IF NOT EXISTS idx_noc_arquivos_tenant_data ON noc_arquivos(tenant_id, created_at DESC)');
   await pool.query('CREATE INDEX IF NOT EXISTS idx_auth_events_tenant_time ON auth_events(tenant_id, created_at DESC)');
 
-  const tpl = await pool.query("SELECT id FROM message_templates WHERE id='cobranca_padrao' AND tenant_id='default'");
+  const tpl = await pool.query("SELECT id,corpo FROM message_templates WHERE id='cobranca_padrao' AND tenant_id='default'");
   if (tpl.rows.length === 0) {
     await pool.query(
       `INSERT INTO message_templates (id,tenant_id,nome,corpo,variaveis,created_at,updated_at) VALUES ($1,'default',$2,$3,$4,$5,$6)`,
       ['cobranca_padrao', 'Cobrança de câmeras offline',
-        'Olá, {nome_cliente}!\nO Sentry identificou que estas câmeras estão offline:\n{lista_cameras}\n\nO que você prefere fazer?\n1. Estou analisando\n2. Preciso falar com técnico\n3. Já resolvi',
+        OFFLINE_TEMPLATE_BODY,
         'nome_cliente,lista_cameras', new Date().toISOString(), new Date().toISOString()]
+    );
+  } else if (tpl.rows[0].corpo === OFFLINE_TEMPLATE_LEGACY_BODY) {
+    await pool.query(
+      "UPDATE message_templates SET corpo=$1, variaveis=$2, updated_at=$3 WHERE id='cobranca_padrao' AND tenant_id='default'",
+      [OFFLINE_TEMPLATE_BODY, 'nome_cliente,lista_cameras', new Date().toISOString()]
     );
   }
 

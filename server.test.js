@@ -610,6 +610,38 @@ test('billing bot groups cameras, requires consent, deduplicates sends, and resp
   assert.match(wa.sent[1].text, /nao recebera mais/);
 });
 
+test('billing bot sends the cobranca_padrao model edited in Modelos', async t => {
+  const { db, wa, bots } = await startServer(t, [camera]);
+  await db.setConsent(camera.responsavel_telefone, true);
+  await wa.connect();
+  await db.upsertTemplate({
+    id: 'cobranca_padrao',
+    nome: 'Cobrança personalizada',
+    corpo: 'Aviso para {nome_cliente}:\n{lista_cameras}\nResponda 1, 2 ou 3.',
+    variaveis: 'nome_cliente,lista_cameras'
+  });
+
+  const result = await bots.runBillingBot({ now: new Date('2026-11-16T13:00:00.000Z'), force: true });
+  assert.equal(result.sent, 1);
+  assert.equal(wa.sent[0].text, `Aviso para ${camera.responsavel_nome}:\n• CAM-9001\nResponda 1, 2 ou 3.`);
+});
+
+test('maintenance bot also sends the cobranca_padrao model edited in Modelos', async t => {
+  const { db, wa, bots } = await startServer(t, [camera]);
+  await db.setConsent(camera.responsavel_telefone, true);
+  await wa.connect();
+  await db.upsertTemplate({
+    id: 'cobranca_padrao',
+    nome: 'Cobrança personalizada',
+    corpo: 'Lembrete para {nome_cliente}:\n{lista_cameras}',
+    variaveis: 'nome_cliente,lista_cameras'
+  });
+
+  const result = await bots.runMaintenanceBot({ now: new Date('2026-11-16T13:00:00.000Z'), force: true });
+  assert.equal(result.sent, 1);
+  assert.equal(wa.sent[0].text, `Lembrete para ${camera.responsavel_nome}:\n• CAM-9001 (Unidade central)`);
+});
+
 test('billing bot pauses retries for 24 hours after an unconfirmed send', async t => {
   const { db } = await startServer(t, [camera]);
   await db.setConsent(camera.responsavel_telefone, true);

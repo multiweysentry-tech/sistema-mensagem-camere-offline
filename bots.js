@@ -95,6 +95,24 @@ function createBots({ db = defaultDb, wa = defaultWa, schedulerApi = cron, resol
     });
   }
 
+  async function offlineTemplateMessage(tenantId, { nome, cameras, fallback }) {
+    try {
+      const template = typeof db.getTemplate === 'function'
+        ? await db.getTemplate('cobranca_padrao', tenantId)
+        : null;
+      const body = template && String(template.corpo || '').trim();
+      if (!body) return fallback;
+      const vars = { nome_cliente: nome, lista_cameras: cameras, responsavel: nome, cameras };
+      const rendered = typeof db.renderTemplate === 'function'
+        ? db.renderTemplate(body, vars)
+        : Object.entries(vars).reduce((text, [key, value]) => text.split(`{${key}}`).join(String(value ?? '')), body);
+      return String(rendered || '').trim() ? rendered : fallback;
+    } catch (error) {
+      console.error('[Bot] Falha ao carregar modelo cobranca_padrao:', error.message);
+      return fallback;
+    }
+  }
+
   // Agrupa pelo contato, nunca apenas pelo nome. Nomes repetidos com numeros
   // diferentes viram usuarios separados; o mesmo numero com nomes diferentes
   // continua sendo um unico destinatario, com todos os nomes registrados.
@@ -153,7 +171,11 @@ function createBots({ db = defaultDb, wa = defaultWa, schedulerApi = cron, resol
 
         const attempts = Math.max(...group.cameras.map(camera => Number(camera.tentativas) || 0)) + 1;
         const cameraList = group.cameras.map(camera => `• ${camera.camera_nome || camera.id}`).join('\n');
-        const message = `Olá, ${group.name}!\nO Sentry identificou que estas câmeras estão offline:\n${cameraList}\n\nComo prefere prosseguir? Toque em uma opção abaixo para atualizar o status.`;
+        const message = await offlineTemplateMessage(tenantId, {
+          nome: group.name,
+          cameras: cameraList,
+          fallback: `Olá, ${group.name}!\nO Sentry identificou que estas câmeras estão offline:\n${cameraList}\n\nComo prefere prosseguir? Toque em uma opção abaixo para atualizar o status.`
+        });
 
         try {
           const result = await instance.sendWithOptions(group.phone, message, undefined, undefined, {
@@ -262,10 +284,15 @@ function createBots({ db = defaultDb, wa = defaultWa, schedulerApi = cron, resol
         if (!(await canSendCampaign(group.phone, tenantId))) continue;
         if (await hasRecentSend(group.phone, ['COBRANCA_ENVIADA', 'LEMBRETE_MANUTENCAO', 'ENVIO_SEM_CONFIRMACAO', 'ENVIO_AGUARDANDO_CONFIRMACAO', 'ERRO'], new Date(now.getTime() - 24 * 60 * 60 * 1000), tenantId)) continue;
         const cameraList = group.cameras.map(camera => `• ${camera.camera_nome || camera.id}${camera.local ? ` (${camera.local})` : ''}`).join('\n');
+        const message = await offlineTemplateMessage(tenantId, {
+          nome: group.name,
+          cameras: cameraList,
+          fallback: `Lembrete do Sentry: estas câmeras estão offline:\n${cameraList}\nComo prefere prosseguir? Toque em uma opção abaixo para atualizar o status.`
+        });
         try {
           const result = await instance.sendWithOptions(
             group.phone,
-            `Lembrete do Sentry: estas câmeras estão offline:\n${cameraList}\nComo prefere prosseguir? Toque em uma opção abaixo para atualizar o status.`,
+            message,
             undefined,
             undefined,
             { tenantId, instanceId, cameraIds: group.cameras.map(camera => camera.id) }

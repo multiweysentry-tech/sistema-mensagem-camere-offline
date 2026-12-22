@@ -40,6 +40,7 @@ O servidor escuta apenas em `127.0.0.1` por padrão. Antes de mudar `HOST`, conf
 - Em loopback, sem `ADMIN_EMAIL`/`ADMIN_PASSWORD`, o acesso continua aberto e o servidor registra um aviso no log. Isso existe apenas para desenvolvimento local.
 - Cada usuário pertence a um tenant. Câmeras, logs, conversas, mensagens, consentimento, bloqueios, modelos, configuração dos bots, instâncias e tarefas são filtrados pelo tenant do usuário autenticado.
 - O botão **Sair** encerra a sessão; **Usuários → Sair de todos os dispositivos** (`/api/auth/logout-all`) revoga todas as sessões do usuário. Não há credenciais em `localStorage` ou `sessionStorage`.
+- A mensagem pré-definida da aba **Offline** (prévia, envio manual e mensagens dos bots) usa o modelo `cobranca_padrao` da aba **Modelos**. Editar o corpo desse modelo e salvar atualiza imediatamente o texto exibido e enviado, substituindo `{nome_cliente}` e `{lista_cameras}`. Se o modelo for excluído, o painel volta à mensagem padrão.
 
 ## Instâncias WhatsApp
 

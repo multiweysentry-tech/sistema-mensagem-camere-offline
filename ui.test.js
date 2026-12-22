@@ -88,6 +88,21 @@ test('prévia da mensagem não quebra antes de carregar as câmeras', () => {
   assert.match(html, /esc\(g\[r\]\?\.\[0\]\?\.nome\|\|r\)/);
 });
 
+test('mensagem da aba Offline usa o modelo cobranca_padrao editado em Modelos', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /const OFFLINE_TEMPLATE_ID="cobranca_padrao"/);
+  assert.match(html, /function findOfflineTemplate\(\)/);
+  assert.match(html, /function renderOfflineTemplate\(corpo,nome,cameras\)/);
+  assert.match(html, /const offlineTpl=findOfflineTemplate\(\)/);
+  assert.match(html, /renderOfflineTemplate\(offlineTpl\.corpo,group\[0\]\.nome\|\|resp,cameras\)/);
+  assert.match(html, /renderOfflineTemplate\(offlineTpl\.corpo,g\[r\]\?\.\[0\]\?\.nome\|\|r,l\)/);
+  assert.match(html, /if\(tab==="templates"\|\|tab==="offline"\)draw\(\)/);
+  assert.match(html, /if\(k==="offline"\)\{loadTemplates\(\)\}/);
+  assert.match(html, /loadDiag\(\),loadTemplates\(\)/);
+  assert.match(html, /Mensagem definida pelo modelo/);
+  assert.match(html, /Este modelo é usado como mensagem pré-definida na aba/);
+});
+
 test('painel limita campos vindos da API para não travar a interface', () => {
   const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
   assert.match(html, /const limitarTexto=/);
