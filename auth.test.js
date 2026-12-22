@@ -495,6 +495,87 @@ test('somente desenvolvedor define senha inicial e usuario deve trocar no primei
   assert.ok(events.some(ev => ev.event === 'initial_password_set' && ev.email === targetEmail));
 });
 
+test('somente desenvolvedor define funcoes visiveis por usuario', async t => {
+  const devEmail = DEVELOPER_EMAIL;
+  const devPassword = 'DevSenhaForte2026!';
+  if (!(await db.getUserByEmail(devEmail))) {
+    await createAccount({ email: devEmail, password: devPassword, role: 'admin' });
+  }
+  const commonEmail = unique('admin-perm');
+  await createAccount({ email: commonEmail });
+  const targetEmail = unique('perm-target');
+  const targetId = await createAccount({ email: targetEmail, role: 'viewer' });
+
+  const baseUrl = await startServer(t);
+  const devLogin = await login(baseUrl, devEmail, devPassword);
+  assert.equal(devLogin.response.status, 200);
+  assert.equal(devLogin.data.user.allowedTabs, null);
+  const commonLogin = await login(baseUrl, commonEmail, 'senha-longa-123');
+  const targetLogin = await login(baseUrl, targetEmail, 'senha-longa-123');
+  assert.equal(targetLogin.data.user.allowedTabs, null);
+
+  // Outro administrador nao pode alterar as funcoes visiveis.
+  const forbidden = await fetch(`${baseUrl}/api/auth/users/${targetId}/permissions`, {
+    method: 'PUT', headers: jsonHeaders(commonLogin.cookie),
+    body: JSON.stringify({ allowedTabs: ['dash', 'offline'] })
+  });
+  assert.equal(forbidden.status, 403);
+  assert.equal((await forbidden.json()).codigo, 'FORBIDDEN');
+
+  // Lista vazia, tipo invalido ou apenas chaves desconhecidas sao rejeitados.
+  for (const allowedTabs of [[], 'dash', ['nao-existe']]) {
+    const invalid = await fetch(`${baseUrl}/api/auth/users/${targetId}/permissions`, {
+      method: 'PUT', headers: jsonHeaders(devLogin.cookie),
+      body: JSON.stringify({ allowedTabs })
+    });
+    assert.equal(invalid.status, 400, `esperado 400 para ${JSON.stringify(allowedTabs)}`);
+  }
+
+  // Salva allowlist, descartando chaves desconhecidas e mantendo ordem canonica.
+  const saved = await fetch(`${baseUrl}/api/auth/users/${targetId}/permissions`, {
+    method: 'PUT', headers: jsonHeaders(devLogin.cookie),
+    body: JSON.stringify({ allowedTabs: ['offline', 'dash', 'nao-existe'] })
+  });
+  assert.equal(saved.status, 200);
+  const savedData = await saved.json();
+  assert.deepEqual(savedData.user.allowedTabs, ['dash', 'offline']);
+  assert.equal(savedData.user.allowedTabs.includes('nao-existe'), false);
+
+  // A sessao ja aberta do usuario passa a refletir a restricao em /me.
+  const me = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: targetLogin.cookie } });
+  assert.equal(me.status, 200);
+  assert.deepEqual((await me.json()).user.allowedTabs, ['dash', 'offline']);
+
+  const relogin = await login(baseUrl, targetEmail, 'senha-longa-123');
+  assert.deepEqual(relogin.data.user.allowedTabs, ['dash', 'offline']);
+
+  const list = await fetch(`${baseUrl}/api/auth/users`, { headers: { Cookie: devLogin.cookie } });
+  const listed = (await list.json()).find(user => user.email === targetEmail);
+  assert.deepEqual(listed.allowedTabs, ['dash', 'offline']);
+
+  // A conta do desenvolvedor sempre permanece com acesso total.
+  const devUser = await db.getUserByEmail(devEmail);
+  const restrictDev = await fetch(`${baseUrl}/api/auth/users/${devUser.id}/permissions`, {
+    method: 'PUT', headers: jsonHeaders(devLogin.cookie),
+    body: JSON.stringify({ allowedTabs: ['dash'] })
+  });
+  assert.equal(restrictDev.status, 400);
+
+  // allowedTabs null remove a restricao (todas as funcoes liberadas).
+  const reset = await fetch(`${baseUrl}/api/auth/users/${targetId}/permissions`, {
+    method: 'PUT', headers: jsonHeaders(devLogin.cookie),
+    body: JSON.stringify({ allowedTabs: null })
+  });
+  assert.equal(reset.status, 200);
+  assert.equal((await reset.json()).user.allowedTabs, null);
+  const meAfter = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: targetLogin.cookie } });
+  assert.equal((await meAfter.json()).user.allowedTabs, null);
+
+  const audit = await fetch(`${baseUrl}/api/auth/audit?limit=100`, { headers: { Cookie: devLogin.cookie } });
+  const events = await audit.json();
+  assert.ok(events.some(ev => ev.event === 'permissions_updated' && ev.email === targetEmail));
+});
+
 test('rate limit bloqueia excesso de tentativas de login', async t => {
   const email = unique('ratelimit');
   await createAccount({ email });

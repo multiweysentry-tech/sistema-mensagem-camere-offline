@@ -128,6 +128,19 @@ test('painel separa responsáveis com o mesmo nome por telefone', () => {
   assert.match(html, /Olá, \$\{group\[0\]\.nome\|\|resp\}/);
 });
 
+test('desenvolvedor define quais funções cada usuário vê no sistema', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /function allowedTabsFor\(user\)/);
+  assert.match(html, /const canSeeTab=\(k,user=currentUser\)=>allowedTabsFor\(user\)\.includes\(k\)/);
+  assert.match(html, /const visibleTabs=TABS\.filter\(t=>canSeeTab\(t\.k\)\)/);
+  assert.match(html, /if\(!canSeeTab\(k\)\)\{toast\("Você não tem acesso a esta função"\)/);
+  assert.match(html, /Funções visíveis no sistema/);
+  assert.match(html, /data-perm-user="\$\{q\(item\.id\)\}"/);
+  assert.match(html, /data-user-action="save-tabs"/);
+  assert.match(html, /\/api\/auth\/users\/\$\{encodeURIComponent\(id\)\}\/permissions/);
+  assert.match(html, /permissions_updated:"Funções atualizadas"/);
+});
+
 test('painel não afirma que mensagens sem WhatsApp configurado serão enfileiradas', () => {
   const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
 

@@ -99,7 +99,8 @@ async function init() {
       failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until TEXT,
       totp_secret TEXT, totp_enabled INTEGER NOT NULL DEFAULT 0,
       last_login_at TEXT, password_changed_at TEXT,
-      must_change_password INTEGER NOT NULL DEFAULT 0
+      must_change_password INTEGER NOT NULL DEFAULT 0,
+      allowed_tabs TEXT
     );
     CREATE TABLE IF NOT EXISTS user_sessions (
       token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -153,7 +154,8 @@ async function init() {
     ['totp_enabled', 'INTEGER NOT NULL DEFAULT 0'],
     ['last_login_at', 'TEXT'],
     ['password_changed_at', 'TEXT'],
-    ['must_change_password', 'INTEGER NOT NULL DEFAULT 0']
+    ['must_change_password', 'INTEGER NOT NULL DEFAULT 0'],
+    ['allowed_tabs', 'TEXT']
   ]) {
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS ${column} ${type}`);
   }
@@ -598,14 +600,14 @@ async function getReports(tenantId = 'default') {
 // ---- Autenticacao ----
 async function listUsers() {
   const r = await pool.query(
-    'SELECT id,tenant_id,email,name,role,created_at,last_login_at,locked_until,totp_enabled,must_change_password FROM users ORDER BY email'
+    'SELECT id,tenant_id,email,name,role,created_at,last_login_at,locked_until,totp_enabled,must_change_password,allowed_tabs FROM users ORDER BY email'
   );
   return r.rows;
 }
 const USER_UPDATE_FIELDS = new Set([
   'name', 'role', 'password_hash', 'failed_attempts', 'locked_until',
   'last_login_at', 'totp_secret', 'totp_enabled', 'password_changed_at',
-  'must_change_password'
+  'must_change_password', 'allowed_tabs'
 ]);
 async function updateUser(id, fields) {
   const entries = Object.entries(fields || {}).filter(([key]) => USER_UPDATE_FIELDS.has(key));
@@ -624,9 +626,10 @@ async function deleteUserSessions(userId) {
   await pool.query('DELETE FROM user_sessions WHERE user_id=$1', [userId]);
 }
 async function createUser(user) {
+  const allowedTabs = user.allowed_tabs ?? (Array.isArray(user.allowedTabs) ? JSON.stringify(user.allowedTabs) : null);
   await pool.query(
-    'INSERT INTO users (id,tenant_id,email,name,password_hash,role,created_at,must_change_password) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
-    [user.id, tenant(user.tenantId), user.email, user.name || '', user.password_hash, user.role || 'admin', new Date().toISOString(), user.must_change_password ? 1 : 0]
+    'INSERT INTO users (id,tenant_id,email,name,password_hash,role,created_at,must_change_password,allowed_tabs) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+    [user.id, tenant(user.tenantId), user.email, user.name || '', user.password_hash, user.role || 'admin', new Date().toISOString(), user.must_change_password ? 1 : 0, allowedTabs]
   );
   return getUserById(user.id);
 }

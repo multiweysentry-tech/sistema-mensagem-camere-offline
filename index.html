@@ -68,6 +68,9 @@ input:focus,textarea:focus,button:focus-visible{outline:2px solid var(--brand);o
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
 .chip{font-size:13px;border:1px solid var(--line);background:var(--bg);border-radius:5px;padding:2px 8px}
 .act{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.perm-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:4px 12px;padding:6px 0}
+.perm-grid label{display:flex;align-items:center;gap:6px;margin:0;color:var(--text);font-size:13px;cursor:pointer}
+.perm-grid input{width:auto;margin:0}
 .sim{font-size:12px;color:var(--mut);margin-right:2px}
 .tag{font-size:12px;border-radius:5px;padding:2px 8px}
 .tag.r{background:var(--redbg);color:var(--red)}.tag.b{background:var(--blubg);color:var(--blu)}.tag.g{background:var(--grnbg);color:var(--grn)}.tag.a{background:var(--ambbg);color:var(--amb)}
@@ -1140,6 +1143,16 @@ let loginNeeds2fa=false,loginDraft={email:"",password:""};
 let usersList=[],usersNotice="",twofaSetup=null,auditEvents=[];
 const isAdmin=()=>currentUser?.role==="admin";
 const isDeveloper=()=>Boolean(currentUser?.isDeveloper||String(currentUser?.email||"").trim().toLowerCase()==="admin@multiweysentry.com.br");
+const TAB_KEYS=TABS.map(t=>t.k);
+function allowedTabsFor(user){
+ if(!user)return authRequired?[]:TAB_KEYS.filter(k=>k!=="users");
+ const dev=Boolean(user.isDeveloper||String(user.email||"").trim().toLowerCase()==="admin@multiweysentry.com.br");
+ if(dev)return TAB_KEYS.slice();
+ const admin=user.role==="admin";
+ const restricted=Array.isArray(user.allowedTabs)?user.allowedTabs:null;
+ return TAB_KEYS.filter(k=>(k!=="users"||admin)&&(restricted===null||restricted.includes(k)));
+}
+const canSeeTab=(k,user=currentUser)=>allowedTabsFor(user).includes(k);
 let instances=[],currentInstance="default",diagData=null;
 let deliveries={},deliveryByCamera={},deliveryTimeout=15;
 // Regra de telefone unica, carregada de /phone-utils.js (mesmo código do backend).
@@ -1589,6 +1602,24 @@ function usersView(){
  const rows=usersList.map(item=>{
   const self=item.id===me.id;
   const locked=item.lockedUntil&&Date.parse(item.lockedUntil)>Date.now();
+  const isDevAccount=Boolean(item.isDeveloper||String(item.email||"").trim().toLowerCase()==="admin@multiweysentry.com.br");
+  const restricted=Array.isArray(item.allowedTabs)?new Set(item.allowedTabs):null;
+  const permBoxes=TABS.map(t=>{
+   const adminOnly=t.k==="users"&&item.role!=="admin";
+   const checked=!adminOnly&&(restricted===null||restricted.has(t.k));
+   return `<label title="${adminOnly?"Disponível apenas para administradores":esc(t.d)}"><input type="checkbox" data-perm-user="${q(item.id)}" data-perm-tab="${q(t.k)}" ${checked?"checked":""} ${adminOnly?"disabled":""}> ${esc(t.t)}</label>`;
+  }).join("");
+  const permBlock=!dev?"":isDevAccount
+   ? `<p class="sub" style="padding:8px 0 0">Desenvolvedor: acesso total a todas as funções do sistema.</p>`
+   : `<div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
+      <div class="gh"><b>Funções visíveis no sistema</b>${restricted===null?'<span class="tag b">Todas liberadas</span>':'<span class="tag a">Acesso personalizado</span>'}</div>
+      <p class="sub" style="padding:4px 0">Marque as abas/funções que este usuário poderá ver ao entrar no painel.</p>
+      <div class="perm-grid">${permBoxes}</div>
+      <div class="act" style="margin-top:6px">
+       <button class="btn s" data-user-action="all-tabs" data-user-id="${q(item.id)}">Selecionar todas</button>
+       <button class="btn p" data-user-action="save-tabs" data-user-id="${q(item.id)}">Salvar funções</button>
+      </div>
+     </div>`;
   return `<div class="grp" style="--c:${item.role==="admin"?"#38bdf8":"#64748b"}">
    <div class="gh"><b>${esc(item.name||item.email)}</b><span class="act"><span class="tag ${item.role==="admin"?"b":""}">${item.role==="admin"?"Administrador":"Somente leitura"}</span>${item.totpEnabled?`<span class="tag g">2FA ativo</span>`:""}${item.mustChangePassword?`<span class="tag a">Troca de senha pendente</span>`:""}${locked?`<span class="tag r">bloqueado</span>`:""}${self?`<span class="tag a">Você</span>`:""}</span></div>
    <p class="sub" style="padding:6px 0">${esc(item.email)}${item.lastLoginAt?` · último acesso ${esc(fmt(item.lastLoginAt))}`:""}${locked?` · bloqueado até ${esc(fmt(item.lockedUntil))}`:""}</p>
@@ -1603,9 +1634,10 @@ function usersView(){
     <button class="btn s" data-user-action="initial-password" data-user-id="${q(item.id)}">Definir senha inicial</button>
    </div>
    <p class="sub" style="padding:6px 0 0">Senha inicial definida pelo desenvolvedor: no primeiro acesso o usuário será obrigado a cadastrar uma nova senha.</p>`:""}
+   ${permBlock}
   </div>`;
  }).join("");
- const eventLabels={login_success:"Login",login_failed:"Falha de login",login_blocked:"Login bloqueado",account_locked:"Conta bloqueada",login_2fa_failed:"Falha 2FA",password_changed:"Senha alterada",password_reset:"Senha redefinida",initial_password_set:"Senha inicial definida",user_created:"Usuário criado",user_deleted:"Usuário excluído","2fa_enabled":"2FA ativado","2fa_disabled":"2FA desativado","2fa_reset":"2FA redefinido"};
+ const eventLabels={login_success:"Login",login_failed:"Falha de login",login_blocked:"Login bloqueado",account_locked:"Conta bloqueada",login_2fa_failed:"Falha 2FA",password_changed:"Senha alterada",password_reset:"Senha redefinida",initial_password_set:"Senha inicial definida",permissions_updated:"Funções atualizadas",user_created:"Usuário criado",user_deleted:"Usuário excluído","2fa_enabled":"2FA ativado","2fa_disabled":"2FA desativado","2fa_reset":"2FA redefinido"};
  const auditRows=auditEvents.map(ev=>`<div class="lg"><span>${esc(fmt(ev.createdAt))}</span><span>${esc(eventLabels[ev.event]||ev.event)}</span><span>${esc(ev.email||"—")}</span><span>${esc(ev.ip||"")}</span></div>`).join("")||`<div class="empty">Nenhum evento de auditoria registrado.</div>`;
  const twofa=me.totpEnabled
   ? `<p class="sub" style="padding:6px 0">2FA está ativo na sua conta. Para desativar, confirme sua senha.</p>
@@ -1624,7 +1656,7 @@ function usersView(){
    ${usersNotice?`<div class="note">${esc(usersNotice)}</div>`:""}
    <div class="box" style="margin-bottom:16px">
     <div class="gh"><b>Nova conta</b></div>
-    <p class="sub" style="padding:6px 0">Administradores têm acesso total; somente leitura pode consultar o painel e alterar a própria senha/2FA.</p>
+    <p class="sub" style="padding:6px 0">Administradores podem gerenciar contas e dados; somente leitura apenas consulta o painel. O desenvolvedor pode limitar quais funções cada usuário vê no sistema.</p>
     <label>Nome</label><input id="nu-name" type="text" maxlength="120" placeholder="Nome do usuário">
     <label>E-mail</label><input id="nu-email" type="email" autocomplete="off" placeholder="usuario@empresa.com">
     <label>Papel</label><select id="nu-role"><option value="viewer">Somente leitura</option><option value="admin">Administrador</option></select>
@@ -1704,6 +1736,21 @@ async function setInitialUserPassword(id){
   toast("Senha inicial definida");
   await loadUsers();
  }catch(e){toast(`Falha ao definir senha inicial: ${e.message}`)}
+}
+async function setAllUserTabs(id){
+ [...document.querySelectorAll("[data-perm-user]")].filter(el=>el.dataset.permUser===id&&!el.disabled).forEach(el=>{el.checked=true});
+}
+async function saveUserTabs(id){
+ const item=usersList.find(u=>u.id===id);
+ if(!item)return;
+ const allowedTabs=[...document.querySelectorAll("[data-perm-user]")].filter(el=>el.dataset.permUser===id&&!el.disabled&&el.checked).map(el=>el.dataset.permTab);
+ if(!allowedTabs.length){toast("Selecione ao menos uma função para este usuário");return}
+ try{
+  await apiRequest(`/api/auth/users/${encodeURIComponent(id)}/permissions`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({allowedTabs})});
+  usersNotice=`Funções visíveis de ${item.email} atualizadas.`;
+  toast("Funções atualizadas");
+  await loadUsers();
+ }catch(e){toast(`Falha ao salvar funções: ${e.message}`)}
 }
 async function resetUser2fa(id){
  const item=usersList.find(u=>u.id===id);
@@ -2277,9 +2324,21 @@ function draw(){
  if(authRequired){document.body.classList.add("login-bg");$("#nav").innerHTML="";$("#view").innerHTML=loginView();document.querySelector("main")?.classList.remove("noc-full");return}
  document.body.classList.remove("login-bg");
  if(currentUser?.mustChangePassword){$("#nav").innerHTML="";$("#logout").style.display=currentUser?"block":"none";$("#view").innerHTML=firstAccessView();document.querySelector("main")?.classList.remove("noc-full");return}
- if(tab==="users"&&!isAdmin())tab="dash";
+ const visibleTabs=TABS.filter(t=>canSeeTab(t.k));
+ if(!visibleTabs.some(t=>t.k===tab)){
+  const nextTab=visibleTabs[0]?.k||"";
+  if(nextTab&&nextTab!==tab)history.replaceState(null,"","#"+nextTab);
+  tab=nextTab;
+ }
+ if(!visibleTabs.length){
+  $("#nav").innerHTML="";
+  $("#logout").style.display=currentUser?"block":"none";
+  $("#view").innerHTML='<div class="box"><h1>Acesso restrito</h1><p class="sub" style="padding:8px 0 0">Seu usuário ainda não possui funções liberadas. Solicite ao desenvolvedor a liberação de acesso.</p></div>';
+  document.querySelector("main")?.classList.remove("noc-full");
+  return;
+ }
  const ICONS={dash:"bi-grid-1x2-fill",offline:"bi-exclamation-triangle-fill",notificado:"bi-bell-fill",analisando:"bi-search",aguardando:"bi-tools",validacao:"bi-check2-square",resolvido:"bi-check-circle-fill",whatsapp:"bi-whatsapp",instances:"bi-phone-fill",diag:"bi-activity",templates:"bi-file-earmark-text",reports:"bi-bar-chart-fill",painelnoc:"bi-display",botconfig:"bi-gear-fill",blocklist:"bi-slash-circle",users:"bi-people-fill"};
- $("#nav").innerHTML=TABS.filter(t=>t.k!=="users"||isAdmin()).map(t=>`<button data-k="${t.k}" class="${t.k===tab?"on":""}"><span class="nav-label"><i class="bi ${ICONS[t.k]||'bi-circle'}"></i> ${t.t}</span>${(t.k==="dash"||t.k==="painelnoc"||t.k==="users")?"":`<span class="n">${new Set(cams.filter(c=>c.status===t.k).map(c=>c.resp)).size}</span>`}</button>`).join("");
+ $("#nav").innerHTML=visibleTabs.map(t=>`<button data-k="${t.k}" class="${t.k===tab?"on":""}"><span class="nav-label"><i class="bi ${ICONS[t.k]||'bi-circle'}"></i> ${t.t}</span>${(t.k==="dash"||t.k==="painelnoc"||t.k==="users")?"":`<span class="n">${new Set(cams.filter(c=>c.status===t.k).map(c=>c.resp)).size}</span>`}</button>`).join("");
  const keep=document.activeElement&&document.activeElement.id,val=keep&&document.activeElement.value;
  const storageNotice=storageMode==="memory"?'<div class="note">Armazenamento temporário em memória: configure o Postgres remoto para evitar perda de dados.</div>':"";
  $("#logout").style.display=currentUser?"block":"none";
@@ -2288,10 +2347,11 @@ function draw(){
   if(tab==="painelnoc")montarPainelNOC();
  if(keep&&$("#"+CSS.escape(keep))){const e=$("#"+CSS.escape(keep));if(val!==undefined)e.value=val}
 }
-function go(k){tab=k;history.replaceState(null,"","#"+k);draw();if(k==="offline"){loadTemplates()}if(k==="instances"){loadInstances()}if(k==="diag"){loadDiag()}if(k==="whatsapp"){loadConversations();loadWaStatus()}if(k==="templates")loadTemplates();if(k==="reports")loadReports();if(k==="botconfig")loadBotCfg();if(k==="blocklist")loadBlockData();if(k==="users")loadUsers()}
+function go(k){if(!canSeeTab(k)){toast("Você não tem acesso a esta função");return}tab=k;history.replaceState(null,"","#"+k);draw();if(k==="offline"){loadTemplates()}if(k==="instances"){loadInstances()}if(k==="diag"){loadDiag()}if(k==="whatsapp"){loadConversations();loadWaStatus()}if(k==="templates")loadTemplates();if(k==="reports")loadReports();if(k==="botconfig")loadBotCfg();if(k==="blocklist")loadBlockData();if(k==="users")loadUsers()}
 function applyHash(){
  const initial=(location.hash||"").replace("#","");
- if(TABS.some(t=>t.k===initial)){tab=initial;draw();}
+ if(TABS.some(t=>t.k===initial)&&canSeeTab(initial)){tab=initial;draw();return}
+ if(TABS.some(t=>t.k===initial)){const fallback=TABS.find(t=>canSeeTab(t.k));if(fallback){tab=fallback.k;history.replaceState(null,"","#"+fallback.k)}draw()}
 }
 window.addEventListener("hashchange",applyHash);
 window.addEventListener("noc:offline",e=>{
@@ -2322,7 +2382,7 @@ document.addEventListener("click",async e=>{
 const conversation=e.target.closest("[data-open-jid]");if(conversation)return loadMessages(conversation.dataset.openJid);
 const consentBtn=e.target.closest("[data-consent-phone]");if(consentBtn)return setContactConsent(consentBtn.dataset.consentPhone,consentBtn.dataset.consentOpt==="1");
 const unblockBtn=e.target.closest("[data-unblock-phone]");if(unblockBtn)return unblockPhone(unblockBtn.dataset.unblockPhone);
-const userBtn=e.target.closest("[data-user-action]");if(userBtn){const action=userBtn.dataset.userAction,id=userBtn.dataset.userId;if(action==="role")return toggleUserRole(id);if(action==="password")return resetUserPassword(id);if(action==="initial-password")return setInitialUserPassword(id);if(action==="reset2fa")return resetUser2fa(id);if(action==="delete")return deleteUser(id)}
+const userBtn=e.target.closest("[data-user-action]");if(userBtn){const action=userBtn.dataset.userAction,id=userBtn.dataset.userId;if(action==="role")return toggleUserRole(id);if(action==="password")return resetUserPassword(id);if(action==="initial-password")return setInitialUserPassword(id);if(action==="save-tabs")return saveUserTabs(id);if(action==="all-tabs")return setAllUserTabs(id);if(action==="reset2fa")return resetUser2fa(id);if(action==="delete")return deleteUser(id)}
 const instBtn=e.target.closest("[data-inst-action]");if(instBtn){const action=instBtn.dataset.instAction,id=instBtn.dataset.instId;if(action==="select")return selectInstance(id);return instanceAction(action,id)}
 const template=e.target.closest("[data-template-id]");if(template){tplActive=template.dataset.templateId;return draw()}
 const removeTemplate=e.target.closest("[data-template-delete]");if(removeTemplate)return deleteTemplate(removeTemplate.dataset.templateDelete);

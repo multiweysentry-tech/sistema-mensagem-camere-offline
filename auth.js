@@ -25,6 +25,13 @@ const ARGON2_OPTIONS = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, 
 const TOTP_ISSUER = 'Sentry NOC';
 // Unica conta autorizada a definir a senha inicial/padrao dos usuarios.
 const DEVELOPER_EMAIL = String(process.env.DEVELOPER_EMAIL || 'admin@multiweysentry.com.br').trim().toLowerCase();
+// Funcoes/abas do painel que o desenvolvedor pode liberar por usuario.
+const PANEL_TABS = [
+  'dash', 'offline', 'notificado', 'analisando', 'aguardando', 'validacao',
+  'resolvido', 'whatsapp', 'instances', 'diag', 'templates', 'reports',
+  'painelnoc', 'botconfig', 'blocklist', 'users'
+];
+const PANEL_TAB_SET = new Set(PANEL_TABS);
 
 // Lista curta de senhas comuns; nao substitui um servico de vazamentos, mas barra o obvio.
 const COMMON_PASSWORDS = new Set([
@@ -152,7 +159,31 @@ function isDeveloperEmail(email) {
   return String(email || '').trim().toLowerCase() === DEVELOPER_EMAIL;
 }
 
+// null/ausente significa acesso a todas as funcoes (compatibilidade com contas
+// antigas). Uma lista JSON restringe as abas visiveis as chaves informadas.
+function normalizeAllowedTabs(value) {
+  if (value === null) return null;
+  let list = value;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text) return null;
+    try {
+      list = JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(list)) return null;
+  const picked = new Set();
+  for (const item of list) {
+    const key = String(item || '').trim();
+    if (PANEL_TAB_SET.has(key)) picked.add(key);
+  }
+  return PANEL_TABS.filter(key => picked.has(key));
+}
+
 function publicUser(user) {
+  const developer = isDeveloperEmail(user.email);
   return {
     id: user.id,
     email: user.email,
@@ -161,7 +192,8 @@ function publicUser(user) {
     tenantId: user.tenant_id || user.tenantId || 'default',
     totpEnabled: isTotpEnabled(user),
     mustChangePassword: isMustChangePassword(user),
-    isDeveloper: isDeveloperEmail(user.email),
+    isDeveloper: developer,
+    allowedTabs: developer ? null : normalizeAllowedTabs(user.allowed_tabs ?? user.allowedTabs),
     lastLoginAt: user.last_login_at || null,
     lockedUntil: user.locked_until || null,
     createdAt: user.created_at || null
@@ -299,13 +331,17 @@ function createAuth({ db } = {}) {
           });
         }
       }
+      const developer = isDeveloperEmail(user.email);
       req.user = {
         id: user.id,
         email: user.email,
         role: user.role,
         name: user.name,
+        tenantId: user.tenant_id || 'default',
+        totpEnabled: isTotpEnabled(user),
         mustChangePassword,
-        isDeveloper: isDeveloperEmail(user.email)
+        isDeveloper: developer,
+        allowedTabs: developer ? null : normalizeAllowedTabs(user.allowed_tabs)
       };
       req.tenantId = user.tenant_id || 'default';
       return next();
@@ -696,6 +732,50 @@ function createAuth({ db } = {}) {
       }
     });
 
+    // Funcoes visiveis no painel: somente o desenvolvedor configura por usuario.
+    app.put('/api/auth/users/:id/permissions', async (req, res) => {
+      if (!isDeveloper(req)) {
+        return res.status(403).json({
+          codigo: 'FORBIDDEN',
+          erro: 'Somente o desenvolvedor pode definir as funções visíveis'
+        });
+      }
+      try {
+        const user = await db.getUserById(req.params.id);
+        if (!user || userTenant(user) !== String(req.tenantId || 'default')) {
+          return res.status(404).json({ codigo: 'NOT_FOUND', erro: 'Usuario nao encontrado' });
+        }
+        const body = req.body || {};
+        let allowedTabs;
+        if (body.allowedTabs === null || body.all === true) {
+          allowedTabs = null;
+        } else {
+          if (!Array.isArray(body.allowedTabs)) {
+            return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Informe a lista de funções permitidas' });
+          }
+          allowedTabs = normalizeAllowedTabs(body.allowedTabs);
+          if (!allowedTabs || !allowedTabs.length) {
+            return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Selecione ao menos uma função válida' });
+          }
+          if (isDeveloperEmail(user.email)) {
+            return res.status(400).json({
+              codigo: 'VALIDATION_ERROR',
+              erro: 'A conta do desenvolvedor sempre tem acesso a todas as funções'
+            });
+          }
+        }
+        const fields = { allowed_tabs: allowedTabs ? JSON.stringify(allowedTabs) : null };
+        const updated = await updateUser(user.id, fields);
+        log('info', 'auth.permissions_updated', { userId: user.id, by: req.user.id, tabs: allowedTabs });
+        await recordAudit(req, 'permissions_updated', {
+          email: user.email, userId: user.id, tenantId: userTenant(user), success: true
+        });
+        return res.json({ ok: true, user: publicUser(updated || { ...user, ...fields }) });
+      } catch (error) {
+        return res.status(500).json({ codigo: 'AUTH_ERROR', erro: error.message });
+      }
+    });
+
     app.post('/api/auth/users/:id/2fa/reset', async (req, res) => {
       if (!isAdmin(req)) return forbid(res);
       try {
@@ -791,6 +871,8 @@ module.exports = {
   publicUser,
   isDeveloperEmail,
   isMustChangePassword,
+  normalizeAllowedTabs,
   DEVELOPER_EMAIL,
+  PANEL_TABS,
   COOKIE_NAME
 };
