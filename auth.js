@@ -23,6 +23,8 @@ const MIN_PASSWORD_LENGTH = 10;
 const MAX_PASSWORD_LENGTH = 128;
 const ARGON2_OPTIONS = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 };
 const TOTP_ISSUER = 'Sentry NOC';
+// Unica conta autorizada a definir a senha inicial/padrao dos usuarios.
+const DEVELOPER_EMAIL = String(process.env.DEVELOPER_EMAIL || 'admin@multiweysentry.com.br').trim().toLowerCase();
 
 // Lista curta de senhas comuns; nao substitui um servico de vazamentos, mas barra o obvio.
 const COMMON_PASSWORDS = new Set([
@@ -142,6 +144,14 @@ function isTotpEnabled(user) {
   return Number(user?.totp_enabled) === 1 || user?.totp_enabled === true;
 }
 
+function isMustChangePassword(user) {
+  return Number(user?.must_change_password) === 1 || user?.must_change_password === true;
+}
+
+function isDeveloperEmail(email) {
+  return String(email || '').trim().toLowerCase() === DEVELOPER_EMAIL;
+}
+
 function publicUser(user) {
   return {
     id: user.id,
@@ -150,6 +160,8 @@ function publicUser(user) {
     role: user.role || 'viewer',
     tenantId: user.tenant_id || user.tenantId || 'default',
     totpEnabled: isTotpEnabled(user),
+    mustChangePassword: isMustChangePassword(user),
+    isDeveloper: isDeveloperEmail(user.email),
     lastLoginAt: user.last_login_at || null,
     lockedUntil: user.locked_until || null,
     createdAt: user.created_at || null
@@ -236,6 +248,10 @@ function createAuth({ db } = {}) {
     return req.user?.role === 'admin';
   }
 
+  function isDeveloper(req) {
+    return isAdmin(req) && isDeveloperEmail(req.user?.email);
+  }
+
   function forbid(res) {
     return res.status(403).json({ codigo: 'FORBIDDEN', erro: 'Somente administradores' });
   }
@@ -269,7 +285,28 @@ function createAuth({ db } = {}) {
       if (!user) {
         return res.status(401).json({ codigo: 'UNAUTHORIZED', erro: 'Sessao invalida ou expirada' });
       }
-      req.user = { id: user.id, email: user.email, role: user.role, name: user.name };
+      const mustChangePassword = isMustChangePassword(user);
+      if (mustChangePassword) {
+        const method = String(req.method || '').toUpperCase();
+        const allowed = (method === 'GET' && requestPath === '/api/auth/me') ||
+          (method === 'POST' && [
+            '/api/auth/password', '/api/auth/logout', '/api/auth/logout-all'
+          ].includes(requestPath));
+        if (!allowed) {
+          return res.status(403).json({
+            codigo: 'PASSWORD_CHANGE_REQUIRED',
+            erro: 'Altere sua senha inicial para continuar'
+          });
+        }
+      }
+      req.user = {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        name: user.name,
+        mustChangePassword,
+        isDeveloper: isDeveloperEmail(user.email)
+      };
       req.tenantId = user.tenant_id || 'default';
       return next();
     } catch (error) {
@@ -282,6 +319,7 @@ function createAuth({ db } = {}) {
     const token = socket.handshake?.auth?.token || parseCookies(socket.handshake?.headers?.cookie)[COOKIE_NAME];
     const user = await resolveUser(token);
     if (!user) throw new Error('Nao autorizado');
+    if (isMustChangePassword(user)) throw new Error('Troque a senha inicial para continuar');
     return { tenantId: user.tenant_id || 'default', user: { id: user.id, email: user.email, role: user.role } };
   }
 
@@ -423,6 +461,7 @@ function createAuth({ db } = {}) {
         await updateUser(user.id, {
           password_hash: await hashPasswordAsync(newPassword),
           password_changed_at: new Date().toISOString(),
+          must_change_password: 0,
           failed_attempts: 0,
           locked_until: null
         });
@@ -614,6 +653,49 @@ function createAuth({ db } = {}) {
       }
     });
 
+    // Senha inicial/padrao definida somente pelo desenvolvedor. O usuario
+    // entra com ela, mas fica obrigado a cadastrar uma nova senha no primeiro acesso.
+    app.post('/api/auth/users/:id/initial-password', async (req, res) => {
+      if (!isDeveloper(req)) {
+        return res.status(403).json({
+          codigo: 'FORBIDDEN',
+          erro: 'Somente o desenvolvedor pode definir a senha inicial'
+        });
+      }
+      try {
+        const user = await db.getUserById(req.params.id);
+        if (!user || userTenant(user) !== String(req.tenantId || 'default')) {
+          return res.status(404).json({ codigo: 'NOT_FOUND', erro: 'Usuario nao encontrado' });
+        }
+        const password = String(req.body?.password ?? req.body?.initialPassword ?? '');
+        if (!password) {
+          return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Informe a senha inicial/padrao' });
+        }
+        const problem = validatePassword(password, { email: user.email, name: user.name });
+        if (problem) return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: problem });
+        const fields = {
+          password_hash: await hashPasswordAsync(password),
+          password_changed_at: new Date().toISOString(),
+          must_change_password: 1,
+          failed_attempts: 0,
+          locked_until: null
+        };
+        const updated = await updateUser(user.id, fields);
+        await revokeUserSessions(user.id);
+        log('info', 'auth.initial_password_set', { userId: user.id, by: req.user.id });
+        await recordAudit(req, 'initial_password_set', {
+          email: user.email, userId: user.id, tenantId: userTenant(user), success: true
+        });
+        return res.json({
+          ok: true,
+          mustChangePassword: true,
+          user: publicUser(updated || { ...user, ...fields })
+        });
+      } catch (error) {
+        return res.status(500).json({ codigo: 'AUTH_ERROR', erro: error.message });
+      }
+    });
+
     app.post('/api/auth/users/:id/2fa/reset', async (req, res) => {
       if (!isAdmin(req)) return forbid(res);
       try {
@@ -707,5 +789,8 @@ module.exports = {
   hashToken,
   parseCookies,
   publicUser,
+  isDeveloperEmail,
+  isMustChangePassword,
+  DEVELOPER_EMAIL,
   COOKIE_NAME
 };

@@ -404,6 +404,7 @@ async function createUser(user) {
     totp_enabled: 0,
     last_login_at: null,
     password_changed_at: null,
+    must_change_password: 0,
     created_at: new Date().toISOString(),
     ...user,
     tenant_id: user.tenantId || user.tenant_id || 'default'
@@ -413,7 +414,8 @@ async function createUser(user) {
 }
 const USER_UPDATE_FIELDS = new Set([
   'name', 'role', 'password_hash', 'failed_attempts', 'locked_until',
-  'last_login_at', 'totp_secret', 'totp_enabled', 'password_changed_at'
+  'last_login_at', 'totp_secret', 'totp_enabled', 'password_changed_at',
+  'must_change_password'
 ]);
 async function updateUser(id, fields) {
   const row = state.users.get(id);

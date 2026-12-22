@@ -1138,6 +1138,7 @@ let currentUser=null,authRequired=false,authError="";
 let loginNeeds2fa=false,loginDraft={email:"",password:""};
 let usersList=[],usersNotice="",twofaSetup=null,auditEvents=[];
 const isAdmin=()=>currentUser?.role==="admin";
+const isDeveloper=()=>Boolean(currentUser?.isDeveloper||String(currentUser?.email||"").trim().toLowerCase()==="admin@multiweysentry.com.br");
 let instances=[],currentInstance="default",diagData=null;
 let deliveries={},deliveryByCamera={},deliveryTimeout=15;
 // Regra de telefone unica, carregada de /phone-utils.js (mesmo código do backend).
@@ -1164,6 +1165,11 @@ async function apiRequest(url,options={}){
    authRequired=true;currentUser=null;draw();
    throw new Error("Sessão expirada. Entre novamente.");
  }
+ if(response.status===403 && data.codigo==="PASSWORD_CHANGE_REQUIRED"){
+  if(currentUser)currentUser={...currentUser,mustChangePassword:true};
+  draw();
+  throw new Error(data.erro||"Altere sua senha inicial para continuar.");
+ }
  if(!response.ok)throw new Error(data.erro||`Erro HTTP ${response.status}`);
  return data;
 }
@@ -1187,6 +1193,7 @@ async function doLogin(){
   const data=await apiRequest("/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   if(data.requires2fa){loginNeeds2fa=true;authError=totp?"Código de verificação inválido. Tente novamente.":"";draw();const el=document.getElementById("login-totp");if(el)el.focus();return}
   currentUser=data.user;authRequired=false;authError="";loginNeeds2fa=false;loginDraft={email:"",password:""};
+  if(currentUser?.mustChangePassword){draw();return}
   await afterLogin();
  }catch(e){authError=e.message;draw()}
 }
@@ -1195,6 +1202,7 @@ async function doLogout(){
  currentUser=null;authRequired=true;instances=[];loginNeeds2fa=false;loginDraft={email:"",password:""};usersList=[];usersNotice="";twofaSetup=null;draw();
 }
 async function afterLogin(){
+ if(currentUser?.mustChangePassword){draw();return}
  await Promise.allSettled([loadFromApi(),loadInstances(),loadConversations(),loadWaStatus(),loadDeliveries(),loadDiag()]);
  draw();
 }
@@ -1528,6 +1536,31 @@ function loginView(){
   <div class="act" style="margin-top:14px"><button class="btn p" onclick="doLogin()">Entrar</button>${loginNeeds2fa?`<button class="btn s" onclick="loginNeeds2fa=false;authError='';loginDraft={};draw()">Voltar</button>`:""}</div>
  </div>`;
 }
+function firstAccessView(){
+ const email=currentUser?.email||"";
+ return `<div class="box" style="max-width:520px;margin:40px auto">
+  <h1>Alterar senha inicial</h1>
+  <p class="lead">Você entrou com a senha inicial definida pelo desenvolvedor. Para continuar, cadastre uma nova senha pessoal.</p>
+  <p class="sub" style="padding:0 0 10px">Conta: <b>${esc(email)}</b></p>
+  <label>Senha inicial</label><input id="fa-current" type="password" autocomplete="current-password">
+  <label>Nova senha</label><input id="fa-new" type="password" autocomplete="new-password" placeholder="Mínimo 10 caracteres, letras e números">
+  <label>Confirmar nova senha</label><input id="fa-confirm" type="password" autocomplete="new-password">
+  <div class="act" style="margin-top:14px"><button class="btn p" onclick="changeInitialPassword()">Salvar nova senha</button><button class="btn s" onclick="doLogout()">Sair</button></div>
+ </div>`;
+}
+async function changeInitialPassword(){
+ const currentPassword=document.getElementById("fa-current")?.value||"";
+ const newPassword=document.getElementById("fa-new")?.value||"";
+ const confirmPassword=document.getElementById("fa-confirm")?.value||"";
+ if(!currentPassword||!newPassword){toast("Preencha a senha inicial e a nova senha");return}
+ if(newPassword!==confirmPassword){toast("A confirmação não confere com a nova senha");return}
+ try{
+  await apiRequest("/api/auth/password",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({currentPassword,newPassword})});
+  currentUser={...(currentUser||{}),mustChangePassword:false};
+  toast("Nova senha cadastrada");
+  await afterLogin();
+ }catch(e){toast(`Falha ao alterar senha: ${e.message}`)}
+}
 async function loadUsers(){
  if(!isAdmin())return;
  try{
@@ -1543,12 +1576,13 @@ async function loadUsers(){
 function usersView(){
  if(!isAdmin())return `<div class="box"><h1>Usuários</h1><p class="sub" style="padding:8px 0 0">Apenas administradores podem gerenciar contas.</p></div>`;
  const me=currentUser||{};
+ const dev=isDeveloper();
  const fmt=d=>{const t=Date.parse(d||"");return Number.isFinite(t)?new Date(t).toLocaleString("pt-BR"):""};
  const rows=usersList.map(item=>{
   const self=item.id===me.id;
   const locked=item.lockedUntil&&Date.parse(item.lockedUntil)>Date.now();
   return `<div class="grp" style="--c:${item.role==="admin"?"#38bdf8":"#64748b"}">
-   <div class="gh"><b>${esc(item.name||item.email)}</b><span class="act"><span class="tag ${item.role==="admin"?"b":""}">${item.role==="admin"?"Administrador":"Somente leitura"}</span>${item.totpEnabled?`<span class="tag g">2FA ativo</span>`:""}${locked?`<span class="tag r">bloqueado</span>`:""}${self?`<span class="tag a">Você</span>`:""}</span></div>
+   <div class="gh"><b>${esc(item.name||item.email)}</b><span class="act"><span class="tag ${item.role==="admin"?"b":""}">${item.role==="admin"?"Administrador":"Somente leitura"}</span>${item.totpEnabled?`<span class="tag g">2FA ativo</span>`:""}${item.mustChangePassword?`<span class="tag a">Troca de senha pendente</span>`:""}${locked?`<span class="tag r">bloqueado</span>`:""}${self?`<span class="tag a">Você</span>`:""}</span></div>
    <p class="sub" style="padding:6px 0">${esc(item.email)}${item.lastLoginAt?` · último acesso ${esc(fmt(item.lastLoginAt))}`:""}${locked?` · bloqueado até ${esc(fmt(item.lockedUntil))}`:""}</p>
    <div class="act">
     ${self?"":`<button class="btn s" data-user-action="role" data-user-id="${q(item.id)}">${item.role==="admin"?"Tornar somente leitura":"Tornar administrador"}</button>`}
@@ -1556,9 +1590,14 @@ function usersView(){
     ${item.totpEnabled?`<button class="btn s" data-user-action="reset2fa" data-user-id="${q(item.id)}">Desativar 2FA</button>`:""}
     ${self?"":`<button class="btn s" data-user-action="delete" data-user-id="${q(item.id)}">Excluir</button>`}
    </div>
+   ${dev?`<div class="send" style="margin-top:8px">
+    <input type="password" autocomplete="new-password" data-initial-password="${q(item.id)}" placeholder="Senha inicial/padrão (mín. 10, letras e números)" aria-label="Senha inicial para ${q(item.email)}">
+    <button class="btn s" data-user-action="initial-password" data-user-id="${q(item.id)}">Definir senha inicial</button>
+   </div>
+   <p class="sub" style="padding:6px 0 0">Senha inicial definida pelo desenvolvedor: no primeiro acesso o usuário será obrigado a cadastrar uma nova senha.</p>`:""}
   </div>`;
  }).join("");
- const eventLabels={login_success:"Login",login_failed:"Falha de login",login_blocked:"Login bloqueado",account_locked:"Conta bloqueada",login_2fa_failed:"Falha 2FA",password_changed:"Senha alterada",password_reset:"Senha redefinida",user_created:"Usuário criado",user_deleted:"Usuário excluído","2fa_enabled":"2FA ativado","2fa_disabled":"2FA desativado","2fa_reset":"2FA redefinido"};
+ const eventLabels={login_success:"Login",login_failed:"Falha de login",login_blocked:"Login bloqueado",account_locked:"Conta bloqueada",login_2fa_failed:"Falha 2FA",password_changed:"Senha alterada",password_reset:"Senha redefinida",initial_password_set:"Senha inicial definida",user_created:"Usuário criado",user_deleted:"Usuário excluído","2fa_enabled":"2FA ativado","2fa_disabled":"2FA desativado","2fa_reset":"2FA redefinido"};
  const auditRows=auditEvents.map(ev=>`<div class="lg"><span>${esc(fmt(ev.createdAt))}</span><span>${esc(eventLabels[ev.event]||ev.event)}</span><span>${esc(ev.email||"—")}</span><span>${esc(ev.ip||"")}</span></div>`).join("")||`<div class="empty">Nenhum evento de auditoria registrado.</div>`;
  const twofa=me.totpEnabled
   ? `<p class="sub" style="padding:6px 0">2FA está ativo na sua conta. Para desativar, confirme sua senha.</p>
@@ -1644,6 +1683,20 @@ async function resetUserPassword(id){
   await loadUsers();
  }catch(e){toast(`Falha ao redefinir senha: ${e.message}`)}
 }
+async function setInitialUserPassword(id){
+ const item=usersList.find(u=>u.id===id);
+ if(!item)return;
+ const input=[...document.querySelectorAll("[data-initial-password]")].find(el=>el.dataset.initialPassword===id);
+ const password=input?.value||"";
+ if(!password){toast("Informe a senha inicial/padrão");return}
+ if(!confirm(`Definir a senha inicial de ${item.email}? O usuário deverá cadastrar uma nova senha no primeiro acesso e as sessões ativas serão encerradas.`))return;
+ try{
+  await apiRequest(`/api/auth/users/${encodeURIComponent(id)}/initial-password`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password})});
+  usersNotice=`Senha inicial definida para ${item.email}. No primeiro acesso, o usuário deverá cadastrar uma nova senha.`;
+  toast("Senha inicial definida");
+  await loadUsers();
+ }catch(e){toast(`Falha ao definir senha inicial: ${e.message}`)}
+}
 async function resetUser2fa(id){
  const item=usersList.find(u=>u.id===id);
  if(!item||!confirm(`Desativar o 2FA de ${item.email}?`))return;
@@ -1670,6 +1723,7 @@ async function changeMyPassword(){
  if(newPassword!==confirmPassword){toast("A confirmação não confere com a nova senha");return}
  try{
   await apiRequest("/api/auth/password",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({currentPassword,newPassword})});
+  currentUser={...(currentUser||{}),mustChangePassword:false};
   toast("Senha alterada. Outras sessões foram encerradas.");
   draw();
  }catch(e){toast(`Falha ao alterar senha: ${e.message}`)}
@@ -2159,6 +2213,7 @@ function montarPainelNOC(){
 }
 function view(){
  if(authRequired)return loginView();
+ if(currentUser?.mustChangePassword)return firstAccessView();
  if(tab==="instances")return instancesView();
  if(tab==="diag")return diagView();
   if(tab==="painelnoc")return painelnocView();
@@ -2201,6 +2256,7 @@ function focusId(){const e=$("#f-id");if(e)e.focus()}
 function draw(){
  if(authRequired){document.body.classList.add("login-bg");$("#nav").innerHTML="";$("#view").innerHTML=loginView();document.querySelector("main")?.classList.remove("noc-full");return}
  document.body.classList.remove("login-bg");
+ if(currentUser?.mustChangePassword){$("#nav").innerHTML="";$("#logout").style.display=currentUser?"block":"none";$("#view").innerHTML=firstAccessView();document.querySelector("main")?.classList.remove("noc-full");return}
  if(tab==="users"&&!isAdmin())tab="dash";
  const ICONS={dash:"bi-grid-1x2-fill",offline:"bi-exclamation-triangle-fill",notificado:"bi-bell-fill",analisando:"bi-search",aguardando:"bi-tools",validacao:"bi-check2-square",resolvido:"bi-check-circle-fill",whatsapp:"bi-whatsapp",instances:"bi-phone-fill",diag:"bi-activity",templates:"bi-file-earmark-text",reports:"bi-bar-chart-fill",painelnoc:"bi-display",botconfig:"bi-gear-fill",blocklist:"bi-slash-circle",users:"bi-people-fill"};
  $("#nav").innerHTML=TABS.filter(t=>t.k!=="users"||isAdmin()).map(t=>`<button data-k="${t.k}" class="${t.k===tab?"on":""}"><span class="nav-label"><i class="bi ${ICONS[t.k]||'bi-circle'}"></i> ${t.t}</span>${(t.k==="dash"||t.k==="painelnoc"||t.k==="users")?"":`<span class="n">${new Set(cams.filter(c=>c.status===t.k).map(c=>c.resp)).size}</span>`}</button>`).join("");
@@ -2246,7 +2302,7 @@ document.addEventListener("click",async e=>{
 const conversation=e.target.closest("[data-open-jid]");if(conversation)return loadMessages(conversation.dataset.openJid);
 const consentBtn=e.target.closest("[data-consent-phone]");if(consentBtn)return setContactConsent(consentBtn.dataset.consentPhone,consentBtn.dataset.consentOpt==="1");
 const unblockBtn=e.target.closest("[data-unblock-phone]");if(unblockBtn)return unblockPhone(unblockBtn.dataset.unblockPhone);
-const userBtn=e.target.closest("[data-user-action]");if(userBtn){const action=userBtn.dataset.userAction,id=userBtn.dataset.userId;if(action==="role")return toggleUserRole(id);if(action==="password")return resetUserPassword(id);if(action==="reset2fa")return resetUser2fa(id);if(action==="delete")return deleteUser(id)}
+const userBtn=e.target.closest("[data-user-action]");if(userBtn){const action=userBtn.dataset.userAction,id=userBtn.dataset.userId;if(action==="role")return toggleUserRole(id);if(action==="password")return resetUserPassword(id);if(action==="initial-password")return setInitialUserPassword(id);if(action==="reset2fa")return resetUser2fa(id);if(action==="delete")return deleteUser(id)}
 const instBtn=e.target.closest("[data-inst-action]");if(instBtn){const action=instBtn.dataset.instAction,id=instBtn.dataset.instId;if(action==="select")return selectInstance(id);return instanceAction(action,id)}
 const template=e.target.closest("[data-template-id]");if(template){tplActive=template.dataset.templateId;return draw()}
 const removeTemplate=e.target.closest("[data-template-delete]");if(removeTemplate)return deleteTemplate(removeTemplate.dataset.templateDelete);
@@ -2278,7 +2334,7 @@ setInterval(()=>{if(tab==="offline"){loadWaStatus();loadDeliveries()}},7000);
 const initial=(location.hash||"").replace("#","");
 if(TABS.some(t=>t.k===initial))tab=initial;
 draw();
-loadSession().then(()=>{if(!authRequired)afterLogin()});
+loadSession().then(()=>{if(!authRequired&&!currentUser?.mustChangePassword)afterLogin()});
 </script>
 </body>
 </html>

@@ -2,7 +2,8 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { createApp } = require('./server');
 const {
-  createAuth, hashPassword, hashPasswordAsync, verifyPassword, validatePassword
+  createAuth, hashPassword, hashPasswordAsync, verifyPassword, validatePassword,
+  DEVELOPER_EMAIL
 } = require('./auth');
 const { generate } = require('otplib');
 const db = require('./db-memory');
@@ -404,6 +405,94 @@ test('2FA TOTP: setup, ativacao, login em duas etapas e desativacao', async t =>
   });
   assert.equal(reset.status, 200);
   assert.equal((await login(baseUrl, otherEmail, 'senha-longa-123')).data.ok, true);
+});
+
+test('somente desenvolvedor define senha inicial e usuario deve trocar no primeiro acesso', async t => {
+  const devEmail = DEVELOPER_EMAIL;
+  const devPassword = 'DevSenhaForte2026!';
+  if (!(await db.getUserByEmail(devEmail))) {
+    await createAccount({ email: devEmail, password: devPassword, role: 'admin' });
+  }
+  const commonEmail = unique('admin-comum');
+  await createAccount({ email: commonEmail });
+  const targetEmail = unique('primeiro-acesso');
+  const targetId = await createAccount({ email: targetEmail });
+
+  const baseUrl = await startServer(t);
+  const devLogin = await login(baseUrl, devEmail, devPassword);
+  assert.equal(devLogin.response.status, 200);
+  assert.equal(devLogin.data.user.isDeveloper, true);
+  assert.equal(devLogin.data.user.mustChangePassword, false);
+  const commonLogin = await login(baseUrl, commonEmail, 'senha-longa-123');
+  assert.equal(commonLogin.response.status, 200);
+  assert.equal(commonLogin.data.user.isDeveloper, false);
+
+  // Outro administrador (mesmo sendo admin) nao pode definir senha inicial.
+  const forbidden = await fetch(`${baseUrl}/api/auth/users/${targetId}/initial-password`, {
+    method: 'POST', headers: jsonHeaders(commonLogin.cookie),
+    body: JSON.stringify({ password: 'InicialForte2026!' })
+  });
+  assert.equal(forbidden.status, 403);
+  assert.equal((await forbidden.json()).codigo, 'FORBIDDEN');
+
+  const missing = await fetch(`${baseUrl}/api/auth/users/${targetId}/initial-password`, {
+    method: 'POST', headers: jsonHeaders(devLogin.cookie), body: JSON.stringify({})
+  });
+  assert.equal(missing.status, 400);
+  const weak = await fetch(`${baseUrl}/api/auth/users/${targetId}/initial-password`, {
+    method: 'POST', headers: jsonHeaders(devLogin.cookie), body: JSON.stringify({ password: 'curta' })
+  });
+  assert.equal(weak.status, 400);
+
+  const set = await fetch(`${baseUrl}/api/auth/users/${targetId}/initial-password`, {
+    method: 'POST', headers: jsonHeaders(devLogin.cookie),
+    body: JSON.stringify({ password: 'InicialForte2026!' })
+  });
+  assert.equal(set.status, 200);
+  const setData = await set.json();
+  assert.equal(setData.mustChangePassword, true);
+  assert.equal(setData.user.mustChangePassword, true);
+  assert.equal(setData.user.password_hash, undefined);
+
+  const first = await login(baseUrl, targetEmail, 'InicialForte2026!');
+  assert.equal(first.response.status, 200);
+  assert.equal(first.data.user.mustChangePassword, true);
+
+  // Enquanto a troca estiver pendente, somente autenticacao basica e permitida.
+  const blocked = await fetch(`${baseUrl}/api/cameras`, { headers: { Cookie: first.cookie } });
+  assert.equal(blocked.status, 403);
+  assert.equal((await blocked.json()).codigo, 'PASSWORD_CHANGE_REQUIRED');
+  const me = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: first.cookie } });
+  assert.equal(me.status, 200);
+  assert.equal((await me.json()).user.mustChangePassword, true);
+
+  const same = await fetch(`${baseUrl}/api/auth/password`, {
+    method: 'POST', headers: jsonHeaders(first.cookie),
+    body: JSON.stringify({ currentPassword: 'InicialForte2026!', newPassword: 'InicialForte2026!' })
+  });
+  assert.equal(same.status, 400);
+
+  const changed = await fetch(`${baseUrl}/api/auth/password`, {
+    method: 'POST', headers: jsonHeaders(first.cookie),
+    body: JSON.stringify({ currentPassword: 'InicialForte2026!', newPassword: 'NovaSenhaForte2026!' })
+  });
+  assert.equal(changed.status, 200);
+  const freshCookie = String(changed.headers.get('set-cookie') || '').split(';')[0];
+  assert.ok(freshCookie.startsWith('sentry_session='));
+
+  assert.equal((await fetch(`${baseUrl}/api/cameras`, { headers: { Cookie: first.cookie } })).status, 401);
+  assert.equal((await fetch(`${baseUrl}/api/cameras`, { headers: { Cookie: freshCookie } })).status, 200);
+  const meAfter = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: freshCookie } });
+  assert.equal((await meAfter.json()).user.mustChangePassword, false);
+
+  assert.equal((await login(baseUrl, targetEmail, 'InicialForte2026!')).response.status, 401);
+  const nextLogin = await login(baseUrl, targetEmail, 'NovaSenhaForte2026!');
+  assert.equal(nextLogin.response.status, 200);
+  assert.equal(nextLogin.data.user.mustChangePassword, false);
+
+  const audit = await fetch(`${baseUrl}/api/auth/audit?limit=100`, { headers: { Cookie: devLogin.cookie } });
+  const events = await audit.json();
+  assert.ok(events.some(ev => ev.event === 'initial_password_set' && ev.email === targetEmail));
 });
 
 test('rate limit bloqueia excesso de tentativas de login', async t => {
