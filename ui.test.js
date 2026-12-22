@@ -88,6 +88,13 @@ test('prévia da mensagem não quebra antes de carregar as câmeras', () => {
   assert.match(html, /esc\(g\[r\]\?\.\[0\]\?\.nome\|\|r\)/);
 });
 
+test('logo lateral exibe OFF ZERO com OFF em amarelo', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /<div class="logo" aria-label="OFF ZERO"><span class="off">OFF<\/span> ZERO<\/div>/);
+  assert.match(html, /\.logo \.off\{color:#ffcc00\}/);
+  assert.doesNotMatch(html, /<img src="logo-sentry\.png"/);
+});
+
 test('mensagem da aba Offline usa o modelo cobranca_padrao editado em Modelos', () => {
   const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
   assert.match(html, /const OFFLINE_TEMPLATE_ID="cobranca_padrao"/);
