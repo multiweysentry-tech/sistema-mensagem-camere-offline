@@ -111,6 +111,25 @@ svg text{fill:var(--mut);font-size:11px;font-family:inherit}
 .toast{transition:opacity .2s cubic-bezier(0.23,1,0.32,1),transform .2s cubic-bezier(0.23,1,0.32,1)}
 @media (prefers-reduced-motion:reduce){.grp,.kpi,.btn,.chip,.toast{animation:none;transition:none}}
 @media (hover:hover) and (pointer:fine){.btn:hover{filter:brightness(1.05)}}
+body.login-bg{background:#05080c url("/login-bg.jpg") center/cover no-repeat fixed;color:#eef3f2}
+body.login-bg::before{content:"";position:fixed;inset:0;background:linear-gradient(180deg,rgba(3,7,11,.38),rgba(3,7,11,.72));pointer-events:none;z-index:0}
+body.login-bg .app{display:block;min-height:100vh;position:relative;z-index:1}
+body.login-bg aside{display:none}
+body.login-bg main{max-width:none;min-height:100vh;padding:clamp(20px,4vw,64px);display:flex;align-items:center;justify-content:flex-end}
+.login-card{width:min(420px,100%);background:rgba(8,14,20,.84);border:1px solid rgba(255,255,255,.18);border-radius:14px;padding:26px 24px;color:#eef3f2;box-shadow:0 24px 70px rgba(0,0,0,.6);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.login-card h1{font-size:24px;margin:0 0 6px;color:#fff}
+.login-card .lead{color:#c3d0cd;margin-bottom:18px}
+.login-card label{color:#c3d0cd}
+.login-card input{background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.22);color:#fff}
+.login-card input::placeholder{color:rgba(255,255,255,.45)}
+.login-card input:focus{outline:2px solid #e24a3f;outline-offset:1px}
+.login-card .btn.p{background:#c8372d;border-color:#c8372d;color:#fff}
+.login-card .btn.p:hover{background:#dc4a3f;border-color:#dc4a3f;filter:none}
+.login-card .btn.s{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.25);color:#eef3f2}
+.login-card .btn.s:hover{background:rgba(255,255,255,.15)}
+.login-card .note{background:rgba(200,55,45,.18);color:#ffb4ac;border:1px solid rgba(255,120,110,.35)}
+@media (max-width:900px){body.login-bg{background-attachment:scroll}body.login-bg main{justify-content:center;padding:20px}}
+@media (max-width:420px){.login-card{padding:22px 18px}}
 @media (max-width:820px){.app{grid-template-columns:1fr}aside{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}nav{display:flex;overflow-x:auto}nav button{border-left:0;border-bottom:3px solid transparent;white-space:nowrap;width:auto;border-radius:0}nav button.on{border-bottom-color:var(--brand)}.two{grid-template-columns:1fr}main{padding:16px}}
 </style>
 </head>
@@ -1499,7 +1518,7 @@ async function saveNocDraft(id){
 }
 function loginView(){
  const draft=loginDraft||{};
- return `<div class="box" style="max-width:420px;margin:8vh auto">
+ return `<div class="login-card">
   <h1>Acesso ao painel</h1>
   <p class="lead">Entre com a conta administradora criada no servidor.</p>
   ${authError?`<p class="note">${esc(authError)}</p>`:""}
@@ -2180,7 +2199,8 @@ function dash(){
 function pushIds(){const e=$("#f-id");if(!e)return;e.value.split(/[,;\s]+/).map(x=>x.trim().toUpperCase()).filter(Boolean).forEach(i=>{if(!pend.includes(i))pend.push(i)});e.value="";draw()}
 function focusId(){const e=$("#f-id");if(e)e.focus()}
 function draw(){
- if(authRequired){$("#nav").innerHTML="";$("#view").innerHTML=loginView();return}
+ if(authRequired){document.body.classList.add("login-bg");$("#nav").innerHTML="";$("#view").innerHTML=loginView();document.querySelector("main")?.classList.remove("noc-full");return}
+ document.body.classList.remove("login-bg");
  if(tab==="users"&&!isAdmin())tab="dash";
  const ICONS={dash:"bi-grid-1x2-fill",offline:"bi-exclamation-triangle-fill",notificado:"bi-bell-fill",analisando:"bi-search",aguardando:"bi-tools",validacao:"bi-check2-square",resolvido:"bi-check-circle-fill",whatsapp:"bi-whatsapp",instances:"bi-phone-fill",diag:"bi-activity",templates:"bi-file-earmark-text",reports:"bi-bar-chart-fill",painelnoc:"bi-display",botconfig:"bi-gear-fill",blocklist:"bi-slash-circle",users:"bi-people-fill"};
  $("#nav").innerHTML=TABS.filter(t=>t.k!=="users"||isAdmin()).map(t=>`<button data-k="${t.k}" class="${t.k===tab?"on":""}"><span class="nav-label"><i class="bi ${ICONS[t.k]||'bi-circle'}"></i> ${t.t}</span>${(t.k==="dash"||t.k==="painelnoc"||t.k==="users")?"":`<span class="n">${new Set(cams.filter(c=>c.status===t.k).map(c=>c.resp)).size}</span>`}</button>`).join("");

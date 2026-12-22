@@ -396,6 +396,10 @@ function createApp(options = {}) {
     res.type('html').send(csp.injectNonce(indexHtmlTemplate, res.locals.cspNonce));
   });
   app.get('/logo-sentry.png', (req, res) => res.sendFile(path.join(__dirname, 'logo-sentry.png')));
+  app.get('/login-bg.jpg', (req, res) => {
+    res.set('Cache-Control', 'public, max-age=3600');
+    return res.sendFile(path.join(__dirname, 'login-bg.jpg'));
+  });
   app.get('/phone-utils.js', (req, res) => {
     res.set('Cache-Control', 'public, max-age=0');
     return res.sendFile(path.join(__dirname, 'phone-utils.js'));
