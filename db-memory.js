@@ -396,9 +396,40 @@ async function listUsers() {
   return [...state.users.values()].map(row => ({ ...row }));
 }
 async function createUser(user) {
-  const row = { ...user, tenant_id: user.tenantId || user.tenant_id || 'default' };
+  const row = {
+    failed_attempts: 0,
+    locked_until: null,
+    totp_secret: null,
+    totp_enabled: 0,
+    last_login_at: null,
+    password_changed_at: null,
+    created_at: new Date().toISOString(),
+    ...user,
+    tenant_id: user.tenantId || user.tenant_id || 'default'
+  };
   state.users.set(row.id, row);
   return getUserById(row.id);
+}
+const USER_UPDATE_FIELDS = new Set([
+  'name', 'role', 'password_hash', 'failed_attempts', 'locked_until',
+  'last_login_at', 'totp_secret', 'totp_enabled', 'password_changed_at'
+]);
+async function updateUser(id, fields) {
+  const row = state.users.get(id);
+  if (!row) return null;
+  for (const [key, value] of Object.entries(fields || {})) {
+    if (USER_UPDATE_FIELDS.has(key)) row[key] = value;
+  }
+  return getUserById(id);
+}
+async function deleteUser(id) {
+  state.users.delete(id);
+  await deleteUserSessions(id);
+}
+async function deleteUserSessions(userId) {
+  for (const [tokenHash, session] of state.userSessions) {
+    if (session.user_id === userId) state.userSessions.delete(tokenHash);
+  }
 }
 async function getUserById(id) {
   const row = state.users.get(id);
@@ -646,9 +677,12 @@ module.exports = {
   createUser,
   getUserById,
   getUserByEmail,
+  updateUser,
+  deleteUser,
   createSessionToken,
   getSessionByToken,
   deleteSessionToken,
+  deleteUserSessions,
   listInstances,
   upsertInstance,
   deleteInstance,

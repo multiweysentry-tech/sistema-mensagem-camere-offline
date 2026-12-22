@@ -92,7 +92,10 @@ async function init() {
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 'default',
       email TEXT NOT NULL UNIQUE, name TEXT, password_hash TEXT NOT NULL,
-      role TEXT NOT NULL DEFAULT 'admin', created_at TEXT
+      role TEXT NOT NULL DEFAULT 'admin', created_at TEXT,
+      failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until TEXT,
+      totp_secret TEXT, totp_enabled INTEGER NOT NULL DEFAULT 0,
+      last_login_at TEXT, password_changed_at TEXT
     );
     CREATE TABLE IF NOT EXISTS user_sessions (
       token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -133,6 +136,17 @@ async function init() {
   // O CREATE TABLE IF NOT EXISTS nao altera tabelas ja existentes: sem esta
   // migration, qualquer addLog() falha com "column trace_id ... does not exist".
   await pool.query('ALTER TABLE log ADD COLUMN IF NOT EXISTS trace_id TEXT');
+  // Colunas de seguranca da conta (bloqueio por tentativas, 2FA e auditoria de senha).
+  for (const [column, type] of [
+    ['failed_attempts', 'INTEGER NOT NULL DEFAULT 0'],
+    ['locked_until', 'TEXT'],
+    ['totp_secret', 'TEXT'],
+    ['totp_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+    ['last_login_at', 'TEXT'],
+    ['password_changed_at', 'TEXT']
+  ]) {
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS ${column} ${type}`);
+  }
   await pool.query('CREATE INDEX IF NOT EXISTS idx_cameras_tenant ON cameras(tenant_id, status)');
   await pool.query('CREATE INDEX IF NOT EXISTS idx_log_tenant_action ON log(tenant_id, acao, timestamp)');
   await pool.query('CREATE INDEX IF NOT EXISTS idx_messages_tenant_time ON messages(tenant_id, time)');
@@ -567,8 +581,30 @@ async function getReports(tenantId = 'default') {
 
 // ---- Autenticacao ----
 async function listUsers() {
-  const r = await pool.query('SELECT id,tenant_id,email,name,role,created_at FROM users ORDER BY email');
+  const r = await pool.query(
+    'SELECT id,tenant_id,email,name,role,created_at,last_login_at,locked_until,totp_enabled FROM users ORDER BY email'
+  );
   return r.rows;
+}
+const USER_UPDATE_FIELDS = new Set([
+  'name', 'role', 'password_hash', 'failed_attempts', 'locked_until',
+  'last_login_at', 'totp_secret', 'totp_enabled', 'password_changed_at'
+]);
+async function updateUser(id, fields) {
+  const entries = Object.entries(fields || {}).filter(([key]) => USER_UPDATE_FIELDS.has(key));
+  if (!entries.length) return getUserById(id);
+  const sets = entries.map(([key], index) => `${key}=$${index + 1}`);
+  await pool.query(
+    `UPDATE users SET ${sets.join(', ')} WHERE id=$${entries.length + 1}`,
+    [...entries.map(([, value]) => value), id]
+  );
+  return getUserById(id);
+}
+async function deleteUser(id) {
+  await pool.query('DELETE FROM users WHERE id=$1', [id]);
+}
+async function deleteUserSessions(userId) {
+  await pool.query('DELETE FROM user_sessions WHERE user_id=$1', [userId]);
 }
 async function createUser(user) {
   await pool.query(
@@ -784,8 +820,8 @@ module.exports = {
   isBlocked, hasConsent, getConsents, setConsent, ensureConsent, block, unblock, getBlocklist,
   getTemplates, getTemplate, upsertTemplate, deleteTemplate, renderTemplate,
   getBotConfig, setBotConfig, getReports,
-  listUsers, createUser, getUserById, getUserByEmail,
-  createSessionToken, getSessionByToken, deleteSessionToken,
+  listUsers, createUser, getUserById, getUserByEmail, updateUser, deleteUser,
+  createSessionToken, getSessionByToken, deleteSessionToken, deleteUserSessions,
   listInstances, upsertInstance, deleteInstance,
   createJob, claimJobs, finishJob, failJob, listJobs
 };

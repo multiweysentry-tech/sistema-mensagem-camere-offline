@@ -1102,7 +1102,8 @@ const TABS=[
  {k:"reports",t:"Relatórios",d:"Relatório detalhado de resultados, tempos, entregas, responsáveis e atividades."},
  {k:"painelnoc",t:"Painel NOC",d:"Painel NOC de câmeras offline (CSV)."},
  {k:"botconfig",t:"Config. Bots",d:"Configurar agendamentos, limites e modo de operação dos bots."},
- {k:"blocklist",t:"Bloqueio",d:"Gerenciar lista de bloqueio e consentimento de contatos."}
+ {k:"blocklist",t:"Bloqueio",d:"Gerenciar lista de bloqueio e consentimento de contatos."},
+ {k:"users",t:"Usuários",d:"Contas, senhas, 2FA e permissões de acesso ao painel."}
 ];
 const H=3600000,now=()=>Date.now();
 const sendsInProgress=new Set();
@@ -1114,6 +1115,9 @@ let nocPainelMontadoEm=0;
 let nocEditState=null;
 window.__nocStorageEndpoint="/api/noc/arquivos";
 let currentUser=null,authRequired=false,authError="";
+let loginNeeds2fa=false,loginDraft={email:"",password:""};
+let usersList=[],usersNotice="",twofaSetup=null;
+const isAdmin=()=>currentUser?.role==="admin";
 let instances=[],currentInstance="default",diagData=null;
 let deliveries={},deliveryByCamera={},deliveryTimeout=15;
 // Regra de telefone unica, carregada de /phone-utils.js (mesmo código do backend).
@@ -1136,7 +1140,7 @@ async function apiRequest(url,options={}){
  const response=await fetch(url,{credentials:"same-origin",...options});
  let data={};
  try{data=await response.json()}catch(e){}
- if(response.status===401 && url!=="/api/auth/login"){
+ if(response.status===401 && !url.startsWith("/api/auth/")){
    authRequired=true;currentUser=null;draw();
    throw new Error("Sessão expirada. Entre novamente.");
  }
@@ -1152,18 +1156,23 @@ async function loadSession(){
  draw();
 }
 async function doLogin(){
- const email=document.getElementById("login-email")?.value.trim();
- const password=document.getElementById("login-password")?.value||"";
+ const email=document.getElementById("login-email")?.value.trim()||loginDraft.email||"";
+ const password=document.getElementById("login-password")?.value||loginDraft.password||"";
+ const totp=document.getElementById("login-totp")?.value.trim()||"";
  authError="";
+ loginDraft={email,password};
  try{
-  const data=await apiRequest("/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email,password})});
-  currentUser=data.user;authRequired=false;authError="";
+  const body={email,password};
+  if(totp)body.totp=totp;
+  const data=await apiRequest("/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  if(data.requires2fa){loginNeeds2fa=true;authError=totp?"Código de verificação inválido. Tente novamente.":"";draw();const el=document.getElementById("login-totp");if(el)el.focus();return}
+  currentUser=data.user;authRequired=false;authError="";loginNeeds2fa=false;loginDraft={email:"",password:""};
   await afterLogin();
  }catch(e){authError=e.message;draw()}
 }
 async function doLogout(){
  try{await apiRequest("/api/auth/logout",{method:"POST"})}catch(e){}
- currentUser=null;authRequired=true;instances=[];draw();
+ currentUser=null;authRequired=true;instances=[];loginNeeds2fa=false;loginDraft={email:"",password:""};usersList=[];usersNotice="";twofaSetup=null;draw();
 }
 async function afterLogin(){
  await Promise.allSettled([loadFromApi(),loadInstances(),loadConversations(),loadWaStatus(),loadDeliveries(),loadDiag()]);
@@ -1488,14 +1497,180 @@ async function saveNocDraft(id){
  }catch(e){toast(`Falha ao salvar: ${e.message}`)}
 }
 function loginView(){
+ const draft=loginDraft||{};
  return `<div class="box" style="max-width:420px;margin:8vh auto">
   <h1>Acesso ao painel</h1>
   <p class="lead">Entre com a conta administradora criada no servidor.</p>
   ${authError?`<p class="note">${esc(authError)}</p>`:""}
-  <label>E-mail</label><input id="login-email" type="email" autocomplete="username" placeholder="admin@empresa.com">
-  <label>Senha</label><input id="login-password" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
-  <div class="act" style="margin-top:14px"><button class="btn p" onclick="doLogin()">Entrar</button></div>
+  <label>E-mail</label><input id="login-email" type="email" autocomplete="username" placeholder="admin@empresa.com" value="${esc(draft.email||"")}" ${loginNeeds2fa?"readonly":""}>
+  <label>Senha</label><input id="login-password" type="password" autocomplete="current-password" value="${esc(draft.password||"")}" ${loginNeeds2fa?"readonly":""} onkeydown="if(event.key==='Enter'&&!loginNeeds2fa)doLogin()">
+  ${loginNeeds2fa?`<label>Código do autenticador (2FA)</label><input id="login-totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" onkeydown="if(event.key==='Enter')doLogin()"><p class="sub" style="padding:6px 0 0">Digite o código de 6 dígitos do seu aplicativo autenticador.</p>`:""}
+  <div class="act" style="margin-top:14px"><button class="btn p" onclick="doLogin()">Entrar</button>${loginNeeds2fa?`<button class="btn s" onclick="loginNeeds2fa=false;authError='';loginDraft={};draw()">Voltar</button>`:""}</div>
  </div>`;
+}
+async function loadUsers(){
+ if(!isAdmin())return;
+ try{
+  const data=await apiRequest("/api/auth/users");
+  usersList=Array.isArray(data)?data:[];
+ }catch(e){usersNotice=`Falha ao carregar usuários: ${e.message}`}
+ if(tab==="users")draw();
+}
+function usersView(){
+ if(!isAdmin())return `<div class="box"><h1>Usuários</h1><p class="sub" style="padding:8px 0 0">Apenas administradores podem gerenciar contas.</p></div>`;
+ const me=currentUser||{};
+ const fmt=d=>{const t=Date.parse(d||"");return Number.isFinite(t)?new Date(t).toLocaleString("pt-BR"):""};
+ const rows=usersList.map(item=>{
+  const self=item.id===me.id;
+  const locked=item.lockedUntil&&Date.parse(item.lockedUntil)>Date.now();
+  return `<div class="grp" style="--c:${item.role==="admin"?"#38bdf8":"#64748b"}">
+   <div class="gh"><b>${esc(item.name||item.email)}</b><span class="act"><span class="tag ${item.role==="admin"?"b":""}">${item.role==="admin"?"Administrador":"Somente leitura"}</span>${item.totpEnabled?`<span class="tag g">2FA ativo</span>`:""}${locked?`<span class="tag r">bloqueado</span>`:""}${self?`<span class="tag a">Você</span>`:""}</span></div>
+   <p class="sub" style="padding:6px 0">${esc(item.email)}${item.lastLoginAt?` · último acesso ${esc(fmt(item.lastLoginAt))}`:""}${locked?` · bloqueado até ${esc(fmt(item.lockedUntil))}`:""}</p>
+   <div class="act">
+    ${self?"":`<button class="btn s" onclick="toggleUserRole('${esc(item.id)}')">${item.role==="admin"?"Tornar somente leitura":"Tornar administrador"}</button>`}
+    <button class="btn s" onclick="resetUserPassword('${esc(item.id)}')">Redefinir senha</button>
+    ${item.totpEnabled?`<button class="btn s" onclick="resetUser2fa('${esc(item.id)}')">Desativar 2FA</button>`:""}
+    ${self?"":`<button class="btn s" onclick="deleteUser('${esc(item.id)}')">Excluir</button>`}
+   </div>
+  </div>`;
+ }).join("");
+ const twofa=me.totpEnabled
+  ? `<p class="sub" style="padding:6px 0">2FA está ativo na sua conta. Para desativar, confirme sua senha.</p>
+     <label>Senha atual</label><input id="twofa-disable-password" type="password" autocomplete="current-password">
+     <div class="act" style="margin-top:10px"><button class="btn s" onclick="disable2fa()">Desativar 2FA</button></div>`
+  : twofaSetup
+   ? `<p class="sub" style="padding:6px 0">Escaneie o QR Code no aplicativo autenticador (Google Authenticator, Microsoft Authenticator, 1Password etc.) e digite o código gerado.</p>
+      ${twofaSetup.qr?`<p style="margin:8px 0"><img src="${esc(twofaSetup.qr)}" alt="QR Code 2FA" style="max-width:200px;border:1px solid var(--line);border-radius:8px"></p>`:""}
+      <p class="sub" style="padding:0 0 8px">Chave manual: <code>${esc(twofaSetup.secret||"")}</code></p>
+      <label>Código de 6 dígitos</label><input id="twofa-code" type="text" inputmode="numeric" maxlength="6" placeholder="000000">
+      <div class="act" style="margin-top:10px"><button class="btn p" onclick="enable2fa()">Ativar 2FA</button><button class="btn s" onclick="twofaSetup=null;draw()">Cancelar</button></div>`
+   : `<p class="sub" style="padding:6px 0">Proteja sua conta com um código de 6 dígitos gerado no celular.</p>
+      <div class="act"><button class="btn p" onclick="start2faSetup()">Configurar 2FA</button></div>`;
+ return `<div class="two">
+  <div>
+   ${usersNotice?`<div class="note">${esc(usersNotice)}</div>`:""}
+   <div class="box" style="margin-bottom:16px">
+    <div class="gh"><b>Nova conta</b></div>
+    <p class="sub" style="padding:6px 0">Administradores têm acesso total; somente leitura pode consultar o painel e alterar a própria senha/2FA.</p>
+    <label>Nome</label><input id="nu-name" type="text" maxlength="120" placeholder="Nome do usuário">
+    <label>E-mail</label><input id="nu-email" type="email" autocomplete="off" placeholder="usuario@empresa.com">
+    <label>Papel</label><select id="nu-role"><option value="viewer">Somente leitura</option><option value="admin">Administrador</option></select>
+    <label>Senha (deixe em branco para gerar uma senha temporária)</label><input id="nu-password" type="password" autocomplete="new-password" placeholder="Mínimo 10 caracteres, letras e números">
+    <div class="act" style="margin-top:12px"><button class="btn p" onclick="createUser()">Criar usuário</button></div>
+   </div>
+   ${usersList.length?rows:`<div class="empty">Nenhum usuário cadastrado.</div>`}
+  </div>
+  <div>
+   <div class="box" style="margin-bottom:16px">
+    <div class="gh"><b>Autenticação em duas etapas</b></div>
+    ${twofa}
+   </div>
+   <div class="box" style="margin-bottom:16px">
+    <div class="gh"><b>Alterar minha senha</b></div>
+    <label>Senha atual</label><input id="pw-current" type="password" autocomplete="current-password">
+    <label>Nova senha</label><input id="pw-new" type="password" autocomplete="new-password" placeholder="Mínimo 10 caracteres, letras e números">
+    <label>Confirmar nova senha</label><input id="pw-confirm" type="password" autocomplete="new-password">
+    <div class="act" style="margin-top:10px"><button class="btn p" onclick="changeMyPassword()">Salvar senha</button></div>
+   </div>
+   <div class="box">
+    <div class="gh"><b>Sessões</b></div>
+    <p class="sub" style="padding:6px 0">Encerra o acesso em todos os dispositivos, inclusive neste.</p>
+    <div class="act"><button class="btn s" onclick="logoutAll()">Sair de todos os dispositivos</button></div>
+   </div>
+  </div>
+ </div>`;
+}
+async function createUser(){
+ const name=document.getElementById("nu-name")?.value.trim()||"";
+ const email=document.getElementById("nu-email")?.value.trim()||"";
+ const role=document.getElementById("nu-role")?.value||"viewer";
+ const password=document.getElementById("nu-password")?.value||"";
+ if(!email){toast("Informe o e-mail do usuário");return}
+ try{
+  const data=await apiRequest("/api/auth/register",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,email,role,password})});
+  usersNotice=data.temporaryPassword?`Usuário criado. Senha temporária de ${email}: ${data.temporaryPassword} — entregue por canal seguro e peça a troca no primeiro acesso.`:`Usuário ${email} criado.`;
+  toast("Usuário criado");
+  await loadUsers();
+ }catch(e){toast(`Falha ao criar usuário: ${e.message}`)}
+}
+async function toggleUserRole(id){
+ const item=usersList.find(u=>u.id===id);
+ if(!item)return;
+ const role=item.role==="admin"?"viewer":"admin";
+ try{
+  await apiRequest(`/api/auth/users/${encodeURIComponent(id)}`,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({role})});
+  toast(`Papel de ${item.email} atualizado`);
+  await loadUsers();
+ }catch(e){toast(`Falha ao atualizar papel: ${e.message}`)}
+}
+async function resetUserPassword(id){
+ const item=usersList.find(u=>u.id===id);
+ if(!item||!confirm(`Gerar uma nova senha temporária para ${item.email}? As sessões ativas serão encerradas.`))return;
+ try{
+  const data=await apiRequest(`/api/auth/users/${encodeURIComponent(id)}/password`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({})});
+  usersNotice=`Nova senha temporária de ${item.email}: ${data.temporaryPassword} — entregue por canal seguro e peça a troca no primeiro acesso.`;
+  toast("Senha redefinida");
+  await loadUsers();
+ }catch(e){toast(`Falha ao redefinir senha: ${e.message}`)}
+}
+async function resetUser2fa(id){
+ const item=usersList.find(u=>u.id===id);
+ if(!item||!confirm(`Desativar o 2FA de ${item.email}?`))return;
+ try{
+  await apiRequest(`/api/auth/users/${encodeURIComponent(id)}/2fa/reset`,{method:"POST"});
+  toast("2FA desativado");
+  await loadUsers();
+ }catch(e){toast(`Falha ao desativar 2FA: ${e.message}`)}
+}
+async function deleteUser(id){
+ const item=usersList.find(u=>u.id===id);
+ if(!item||!confirm(`Excluir o usuário ${item.email}? Esta ação não pode ser desfeita.`))return;
+ try{
+  await apiRequest(`/api/auth/users/${encodeURIComponent(id)}`,{method:"DELETE"});
+  toast("Usuário excluído");
+  await loadUsers();
+ }catch(e){toast(`Falha ao excluir usuário: ${e.message}`)}
+}
+async function changeMyPassword(){
+ const currentPassword=document.getElementById("pw-current")?.value||"";
+ const newPassword=document.getElementById("pw-new")?.value||"";
+ const confirmPassword=document.getElementById("pw-confirm")?.value||"";
+ if(!currentPassword||!newPassword){toast("Preencha a senha atual e a nova senha");return}
+ if(newPassword!==confirmPassword){toast("A confirmação não confere com a nova senha");return}
+ try{
+  await apiRequest("/api/auth/password",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({currentPassword,newPassword})});
+  toast("Senha alterada. Outras sessões foram encerradas.");
+  draw();
+ }catch(e){toast(`Falha ao alterar senha: ${e.message}`)}
+}
+async function logoutAll(){
+ if(!confirm("Encerrar a sessão em todos os dispositivos?"))return;
+ try{await apiRequest("/api/auth/logout-all",{method:"POST"})}catch(e){}
+ currentUser=null;authRequired=true;instances=[];loginNeeds2fa=false;loginDraft={email:"",password:""};usersList=[];usersNotice="";twofaSetup=null;draw();
+}
+async function start2faSetup(){
+ try{
+  const data=await apiRequest("/api/auth/2fa/setup",{method:"POST"});
+  twofaSetup=data;draw();
+ }catch(e){toast(`Falha ao gerar 2FA: ${e.message}`)}
+}
+async function enable2fa(){
+ const code=document.getElementById("twofa-code")?.value.trim()||"";
+ if(!/^\d{6}$/.test(code)){toast("Digite o código de 6 dígitos");return}
+ try{
+  await apiRequest("/api/auth/2fa/enable",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code})});
+  currentUser={...(currentUser||{}),totpEnabled:true};twofaSetup=null;
+  toast("2FA ativado");draw();
+ }catch(e){toast(`Falha ao ativar 2FA: ${e.message}`)}
+}
+async function disable2fa(){
+ const password=document.getElementById("twofa-disable-password")?.value||"";
+ if(!password){toast("Informe sua senha atual");return}
+ try{
+  await apiRequest("/api/auth/2fa/disable",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password})});
+  currentUser={...(currentUser||{}),totpEnabled:false};
+  toast("2FA desativado");draw();
+ }catch(e){toast(`Falha ao desativar 2FA: ${e.message}`)}
 }
 async function loadInstances(){
  try{
@@ -1944,6 +2119,7 @@ function view(){
  if(tab==="instances")return instancesView();
  if(tab==="diag")return diagView();
   if(tab==="painelnoc")return painelnocView();
+ if(tab==="users")return usersView();
  const T=TABS.find(x=>x.k===tab),g=groups(tab),ks=Object.keys(g);
  if(tab==="whatsapp")return waView();
  if(tab==="templates")return tplView();
@@ -1981,8 +2157,9 @@ function pushIds(){const e=$("#f-id");if(!e)return;e.value.split(/[,;\s]+/).map(
 function focusId(){const e=$("#f-id");if(e)e.focus()}
 function draw(){
  if(authRequired){$("#nav").innerHTML="";$("#view").innerHTML=loginView();return}
- const ICONS={dash:"bi-grid-1x2-fill",offline:"bi-exclamation-triangle-fill",notificado:"bi-bell-fill",analisando:"bi-search",aguardando:"bi-tools",validacao:"bi-check2-square",resolvido:"bi-check-circle-fill",whatsapp:"bi-whatsapp",instances:"bi-phone-fill",diag:"bi-activity",templates:"bi-file-earmark-text",reports:"bi-bar-chart-fill",painelnoc:"bi-display",botconfig:"bi-gear-fill",blocklist:"bi-slash-circle"};
- $("#nav").innerHTML=TABS.map(t=>`<button data-k="${t.k}" class="${t.k===tab?"on":""}"><span class="nav-label"><i class="bi ${ICONS[t.k]||'bi-circle'}"></i> ${t.t}</span>${(t.k==="dash"||t.k==="painelnoc")?"":`<span class="n">${new Set(cams.filter(c=>c.status===t.k).map(c=>c.resp)).size}</span>`}</button>`).join("");
+ if(tab==="users"&&!isAdmin())tab="dash";
+ const ICONS={dash:"bi-grid-1x2-fill",offline:"bi-exclamation-triangle-fill",notificado:"bi-bell-fill",analisando:"bi-search",aguardando:"bi-tools",validacao:"bi-check2-square",resolvido:"bi-check-circle-fill",whatsapp:"bi-whatsapp",instances:"bi-phone-fill",diag:"bi-activity",templates:"bi-file-earmark-text",reports:"bi-bar-chart-fill",painelnoc:"bi-display",botconfig:"bi-gear-fill",blocklist:"bi-slash-circle",users:"bi-people-fill"};
+ $("#nav").innerHTML=TABS.filter(t=>t.k!=="users"||isAdmin()).map(t=>`<button data-k="${t.k}" class="${t.k===tab?"on":""}"><span class="nav-label"><i class="bi ${ICONS[t.k]||'bi-circle'}"></i> ${t.t}</span>${(t.k==="dash"||t.k==="painelnoc"||t.k==="users")?"":`<span class="n">${new Set(cams.filter(c=>c.status===t.k).map(c=>c.resp)).size}</span>`}</button>`).join("");
  const keep=document.activeElement&&document.activeElement.id,val=keep&&document.activeElement.value;
  const storageNotice=storageMode==="memory"?'<div class="note">Armazenamento temporário em memória: configure o Postgres remoto para evitar perda de dados.</div>':"";
  $("#logout").style.display=currentUser?"block":"none";
@@ -1991,7 +2168,7 @@ function draw(){
   if(tab==="painelnoc")montarPainelNOC();
  if(keep&&$("#"+CSS.escape(keep))){const e=$("#"+CSS.escape(keep));if(val!==undefined)e.value=val}
 }
-function go(k){tab=k;history.replaceState(null,"","#"+k);draw();if(k==="instances"){loadInstances()}if(k==="diag"){loadDiag()}if(k==="whatsapp"){loadConversations();loadWaStatus()}if(k==="templates")loadTemplates();if(k==="reports")loadReports();if(k==="botconfig")loadBotCfg();if(k==="blocklist")loadBlockData()}
+function go(k){tab=k;history.replaceState(null,"","#"+k);draw();if(k==="instances"){loadInstances()}if(k==="diag"){loadDiag()}if(k==="whatsapp"){loadConversations();loadWaStatus()}if(k==="templates")loadTemplates();if(k==="reports")loadReports();if(k==="botconfig")loadBotCfg();if(k==="blocklist")loadBlockData();if(k==="users")loadUsers()}
 function applyHash(){
  const initial=(location.hash||"").replace("#","");
  if(TABS.some(t=>t.k===initial)){tab=initial;draw();}

@@ -26,10 +26,16 @@ O servidor escuta apenas em `127.0.0.1` por padrão. Antes de mudar `HOST`, conf
 ## Autenticação e tenants
 
 - Defina `ADMIN_EMAIL`, `ADMIN_PASSWORD` (mínimo recomendado: 10 caracteres) e, opcionalmente, `ADMIN_TENANT` no `.env`. Na primeira inicialização, um usuário administrador é criado para esse tenant.
-- O login cria um cookie `HttpOnly` com validade de 12 horas. Senhas são armazenadas com `scrypt`; tokens de sessão são salvos apenas como hash no banco.
+- O login cria um cookie `HttpOnly` e `SameSite=Strict` com validade de 12 horas (`Secure` automático em HTTPS/produção; force com `COOKIE_SECURE=true`). Tokens de sessão são salvos apenas como hash no banco.
+- Senhas novas usam **argon2id** (via `argon2`); hashes `scrypt` antigos continuam funcionando e são migrados automaticamente para argon2id no primeiro login bem-sucedido. A política exige no mínimo 10 caracteres, letras e números, sem espaços, senhas comuns, e-mail ou nome do usuário.
+- Após 5 senhas erradas (`AUTH_MAX_ATTEMPTS`), a conta fica bloqueada por 15 minutos (`AUTH_LOCK_MINUTES`). O login também tem limite por IP (`AUTH_RATE_LIMIT`, padrão 20 tentativas falhas a cada 15 minutos).
+- **2FA (TOTP)** opcional por usuário, compatível com Google Authenticator, Microsoft Authenticator etc. Em **Usuários → Autenticação em duas etapas**, escaneie o QR Code e confirme o código de 6 dígitos. O login passa a pedir o código depois da senha.
+- Papéis: `admin` tem acesso total; `viewer` é somente leitura (bloqueado para qualquer escrita na API, exceto trocar a própria senha, ativar/desativar 2FA e sair).
+- A aba **Usuários** (visível apenas para administradores) permite criar contas (com senha temporária gerada quando deixada em branco), alterar papel, redefinir senha, desativar 2FA e excluir usuários do próprio tenant. O último administrador do tenant não pode ser rebaixado nem excluído. Redefinições e troca de senha revogam as sessões ativas do usuário.
+- Cabeçalhos de segurança aplicados com `helmet` (CSP desativada porque o painel usa scripts inline, CDN e `new Function()` no Painel NOC). Atrás de proxy reverso, use `TRUST_PROXY=1` (ou `VERCEL`) para confiar no IP real e no protocolo HTTPS.
 - Em loopback, sem `ADMIN_EMAIL`/`ADMIN_PASSWORD`, o acesso continua aberto e o servidor registra um aviso no log. Isso existe apenas para desenvolvimento local.
 - Cada usuário pertence a um tenant. Câmeras, logs, conversas, mensagens, consentimento, bloqueios, modelos, configuração dos bots, instâncias e tarefas são filtrados pelo tenant do usuário autenticado.
-- O botão **Sair** encerra a sessão. Não há credenciais em `localStorage` ou `sessionStorage`.
+- O botão **Sair** encerra a sessão; **Usuários → Sair de todos os dispositivos** (`/api/auth/logout-all`) revoga todas as sessões do usuário. Não há credenciais em `localStorage` ou `sessionStorage`.
 
 ## Instâncias WhatsApp
 
@@ -143,7 +149,12 @@ Os JSONs em `workflows/` são fluxos antigos para a API oficial Meta e permanece
 |---|---|---|
 | `GET` | `/api/health` | Estado do backend e quantidade de câmeras |
 | `GET` | `/api/auth/me` | Usuário autenticado |
-| `POST` | `/api/auth/login`, `/api/auth/logout` | Entrar e sair |
+| `POST` | `/api/auth/login`, `/api/auth/logout`, `/api/auth/logout-all` | Entrar, sair e encerrar todas as sessões |
+| `POST` | `/api/auth/password` | Troca a própria senha (revoga sessões antigas) |
+| `POST` | `/api/auth/2fa/setup`, `/2fa/enable`, `/2fa/disable` | Configura, ativa e desativa 2FA TOTP |
+| `GET` / `POST` | `/api/auth/users`, `/api/auth/register` | Lista e cria usuários (admin) |
+| `PATCH` / `DELETE` | `/api/auth/users/:id` | Altera nome/papel ou exclui usuário (admin) |
+| `POST` | `/api/auth/users/:id/password`, `/2fa/reset` | Redefine senha ou desativa 2FA de um usuário (admin) |
 | `GET` | `/api/cameras` | Lista e filtra câmeras do tenant |
 | `POST` / `PUT` / `DELETE` | `/api/cameras` | Cadastro, atualização e remoção |
 | `GET` | `/api/instances` | Instâncias WhatsApp do tenant |
@@ -181,7 +192,7 @@ O projeto possui um adaptador serverless em `api/index.js` e o `vercel.json` com
 Defina estas variáveis de ambiente no projeto da Vercel (o `.env` local não é enviado ao GitHub):
 
 - `PG_HOST`, `PG_PORT`, `PG_USER`, `PG_PASSWORD`, `PG_DATABASE` — o PostgreSQL precisa estar acessível pela rede; `127.0.0.1` não funciona na Vercel.
-- Não defina `API_KEY` neste deploy: o painel não envia o cabeçalho `x-api-key` e todas as chamadas retornariam 401. Proteja o acesso com a **Password Protection** da Vercel ou restrição de IP.
+- Não defina `API_KEY` neste deploy: o painel não envia o cabeçalho `x-api-key` e todas as chamadas retornariam 401. Para exigir login no painel publicado, defina `ADMIN_EMAIL` e `ADMIN_PASSWORD` (e opcionalmente `ADMIN_TENANT`): o administrador é criado no primeiro acesso e o login por e-mail/senha, 2FA e a aba **Usuários** passam a valer também na Vercel. Sem essas variáveis, o painel fica aberto — proteja com a **Password Protection** da Vercel ou restrição de IP.
 - Para escolher a API oficial no deploy: `WHATSAPP_PROVIDER=meta`, `META_WA_ACCESS_TOKEN`, `META_WA_PHONE_NUMBER_ID`, `META_WA_GRAPH_VERSION` (`v27.0`), `META_WA_TEMPLATE_NAME`, `META_WA_TEMPLATE_LANGUAGE`, `META_WA_APP_SECRET`, `META_WA_VERIFY_TOKEN` e, se necessário, `META_WA_TENANT_ID`. O callback é `https://SEU_DOMINIO/api/whatsapp/meta/webhook`; assine `messages` no webhook do app Meta. Se definir `META_WA_TIMEOUT_MS`, use no máximo 7000 ms na Vercel.
 - Para usar a API oficial pela Datafy: `WHATSAPP_PROVIDER=datafy`, `DATAFY_WA_ACCESS_TOKEN`, `DATAFY_WA_WEBHOOK_SECRET`, `DATAFY_WA_TEMPLATE_NAME` e `DATAFY_WA_TEMPLATE_LANGUAGE`. O callback é `https://SEU_DOMINIO/api/whatsapp/datafy/webhook`, inscrito em `messages`. O `phone_number_id` é resolvido por `/me` ou pode ser definido em `DATAFY_WA_PHONE_NUMBER_ID`. Em Production, mantenha o timeout `DATAFY_WA_TIMEOUT_MS` em até 7000 ms.
 - **Recomendado:** `WA_SERVER_URL`, `WA_API_KEY` e `WEBHOOK_SECRET` para usar o servidor Baileys persistente em `wa-server/`. O módulo `lib/whatsapp.js` mantém as credenciais apenas no servidor e o painel passa a mostrar status real de entrega. Opcionalmente `WA_CONFIRM_TIMEOUT_MINUTES` (padrão 15).

@@ -187,7 +187,11 @@ async function getApp() {
     appPromise = (async () => {
       if (loadError) throw loadError;
       await db.init();
-      return createApp({ db, wa, bots });
+      // Autenticacao ativada quando ADMIN_EMAIL/ADMIN_PASSWORD estao configurados na Vercel.
+      const { createAuth } = require('../auth');
+      const auth = process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD ? createAuth({ db }) : null;
+      if (auth) await auth.bootstrapAdmin();
+      return createApp({ db, wa, bots, auth });
     })().catch(error => {
       appPromise = null; // permite nova tentativa na proxima invocacao
       throw error;

@@ -13,6 +13,7 @@ if (!process.env.VERCEL && fs.existsSync(envPath)) {
   }
 }
 const express = require('express');
+const helmet = require('helmet');
 const http = require('http');
 const { Server } = require('socket.io');
 
@@ -88,6 +89,16 @@ function createApp(options = {}) {
   const sessionManager = options.sessionManager || null;
   const nocWatcher = options.nocWatcher || null;
   const app = express();
+  // Atras de proxy reverso/Vercel, confia no primeiro hop para IP real e cookie Secure.
+  if (process.env.VERCEL || process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
+  // Cabecalhos de seguranca. A CSP fica desativada porque o painel usa scripts
+  // inline, CDN (jsDelivr) e new Function() no Painel NOC.
+  app.use(helmet({
+    contentSecurityPolicy: false,
+    crossOriginEmbedderPolicy: false,
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    hsts: process.env.VERCEL || process.env.NODE_ENV === 'production' ? undefined : false
+  }));
   const whatsappSendsInProgress = new Set();
   const nocStorage = require('./lib/noc-storage');
   const server = http.createServer(app);
@@ -221,6 +232,18 @@ function createApp(options = {}) {
       next();
     });
     app.use('/api', auth.middleware);
+    // Viewer e somente leitura: bloqueia qualquer escrita fora do autoatendimento.
+    const authSelfService = new Set([
+      '/api/auth/logout', '/api/auth/logout-all', '/api/auth/password',
+      '/api/auth/2fa/setup', '/api/auth/2fa/enable', '/api/auth/2fa/disable'
+    ]);
+    app.use('/api', (req, res, next) => {
+      if (!req.user || req.user.role === 'admin') return next();
+      if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+      const fullPath = String(req.originalUrl || '').split('?')[0];
+      if (authSelfService.has(fullPath)) return next();
+      return res.status(403).json({ codigo: 'FORBIDDEN', erro: 'Acao permitida apenas para administradores' });
+    });
     auth.registerRoutes(app);
   } else {
     const apiKey = options.apiKey ?? process.env.API_KEY;
