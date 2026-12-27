@@ -257,6 +257,9 @@ function createApp(options = {}) {
   const painelNocHtmlTemplate = fs.existsSync(painelNocHtmlPath)
     ? csp.normalizeHtml(fs.readFileSync(painelNocHtmlPath, 'utf8'))
     : '';
+  const pwaManifestPath = path.join(__dirname, 'manifest.webmanifest');
+  const pwaServiceWorkerPath = path.join(__dirname, 'sw.js');
+  const pwaIconsDir = path.join(__dirname, 'pwa');
   const cspHashes = [...new Set([
     ...csp.inlineScriptHashes(indexHtmlTemplate),
     ...(painelNocHtmlTemplate ? csp.inlineScriptHashes(painelNocHtmlTemplate) : [])
@@ -448,6 +451,43 @@ function createApp(options = {}) {
     res.set('Cache-Control', 'public, max-age=0');
     return res.sendFile(path.join(__dirname, 'phone-utils.js'));
   });
+  // Manifest e Service Worker do PWA: somente usuarios autenticados e
+  // autorizados pelo desenvolvedor conseguem baixar/instalar o aplicativo.
+  const pwaNoStore = (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  };
+  const pwaResourceAuth = (req, res, next) => (auth ? auth.middleware(req, res, next) : next());
+  const pwaResourceAllowed = (req, res, next) => {
+    if (!auth) return next();
+    if (!req.user || !req.user.pwaAllowed) {
+      securityBot.reportThreat('access_denied', {
+        ip: String(req.ip || ''),
+        method: req.method,
+        path: String(req.originalUrl || req.url || '').split('?')[0],
+        email: req.user?.email || '',
+        userId: req.user?.id || '',
+        userAgent: String(req.headers?.['user-agent'] || ''),
+        metadata: { feature: 'pwa_download' }
+      }).catch(() => {});
+      return res.status(403).json({
+        codigo: 'PWA_NOT_AUTHORIZED',
+        erro: 'Download do aplicativo não autorizado pelo desenvolvedor'
+      });
+    }
+    return next();
+  };
+  app.get('/manifest.webmanifest', pwaNoStore, pwaResourceAuth, pwaResourceAllowed, (req, res) => {
+    res.set('Content-Type', 'application/manifest+json; charset=utf-8');
+    return res.sendFile(pwaManifestPath);
+  });
+  app.get('/sw.js', pwaNoStore, pwaResourceAuth, pwaResourceAllowed, (req, res) => {
+    res.set('Service-Worker-Allowed', '/');
+    res.type('application/javascript');
+    return res.sendFile(pwaServiceWorkerPath);
+  });
+  app.use('/pwa', express.static(pwaIconsDir, { maxAge: '7d', fallthrough: true }));
+  app.use('/api/pwa', pwaNoStore);
   if (painelNocHtmlTemplate) {
     app.get(['/painel-noc', '/painel-noc/', '/painel-noc/index.html'], (req, res) => {
       res.set('Cache-Control', 'no-store');
@@ -513,6 +553,40 @@ function createApp(options = {}) {
     app.post('/api/auth/login', (req, res) => res.status(400).json({ codigo: 'AUTH_DISABLED', erro: 'Autenticacao nao configurada neste servidor' }));
     app.post('/api/auth/logout', (req, res) => res.json({ ok: true }));
   }
+
+  // ---- PWA: instalacao somente com autorizacao do desenvolvedor ----
+  app.get('/api/pwa/install', (req, res) => {
+    const allowed = !auth || Boolean(req.user?.pwaAllowed);
+    if (!allowed) {
+      securityBot.reportThreat('access_denied', {
+        ip: String(req.ip || ''),
+        method: req.method,
+        path: String(req.originalUrl || req.url || '').split('?')[0],
+        email: req.user?.email || '',
+        userId: req.user?.id || '',
+        userAgent: String(req.headers?.['user-agent'] || ''),
+        metadata: { feature: 'pwa_install', role: req.user?.role || '' }
+      }).catch(() => {});
+      return res.status(403).json({
+        codigo: 'PWA_NOT_AUTHORIZED',
+        erro: 'Instalação do aplicativo não autorizada pelo desenvolvedor'
+      });
+    }
+    res.set('Cache-Control', 'no-store');
+    return res.json({
+      ok: true,
+      allowed: true,
+      developer: Boolean(req.user?.isDeveloper),
+      app: {
+        name: 'OFF ZERO',
+        shortName: 'OFF ZERO',
+        manifest: '/manifest.webmanifest',
+        serviceWorker: '/sw.js',
+        display: 'standalone',
+        themeColor: '#0f5c57'
+      }
+    });
+  });
 
   // ---- SECURITY: exclusivo do desenvolvedor ----
   const isDeveloperRequest = req => Boolean(req.user?.isDeveloper && req.user.role === 'admin');

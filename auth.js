@@ -155,6 +155,10 @@ function isMustChangePassword(user) {
   return Number(user?.must_change_password) === 1 || user?.must_change_password === true;
 }
 
+function isPwaAllowed(user) {
+  return Number(user?.pwa_allowed) === 1 || user?.pwa_allowed === true;
+}
+
 function isDeveloperEmail(email) {
   return String(email || '').trim().toLowerCase() === DEVELOPER_EMAIL;
 }
@@ -194,6 +198,7 @@ function publicUser(user) {
     mustChangePassword: isMustChangePassword(user),
     isDeveloper: developer,
     allowedTabs: developer ? null : normalizeAllowedTabs(user.allowed_tabs ?? user.allowedTabs),
+    pwaAllowed: developer || isPwaAllowed(user),
     lastLoginAt: user.last_login_at || null,
     lockedUntil: user.locked_until || null,
     createdAt: user.created_at || null
@@ -400,7 +405,8 @@ function createAuth({ db } = {}) {
         totpEnabled: isTotpEnabled(user),
         mustChangePassword,
         isDeveloper: developer,
-        allowedTabs: developer ? null : normalizeAllowedTabs(user.allowed_tabs)
+        allowedTabs: developer ? null : normalizeAllowedTabs(user.allowed_tabs),
+        pwaAllowed: developer || isPwaAllowed(user)
       };
       req.tenantId = user.tenant_id || 'default';
       return next();
@@ -857,6 +863,49 @@ function createAuth({ db } = {}) {
       }
     });
 
+    // Download/instalacao como app PWA: somente o desenvolvedor autoriza cada usuario.
+    app.put('/api/auth/users/:id/pwa', async (req, res) => {
+      if (!isDeveloper(req)) {
+        notifySecurity('access_denied', {
+          ip: String(req.ip || ''),
+          method: req.method,
+          path: String(req.originalUrl || req.url || '').split('?')[0],
+          email: req.user?.email || '',
+          userId: req.user?.id || '',
+          metadata: { role: req.user?.role || '', feature: 'pwa-access' }
+        }, req);
+        return res.status(403).json({
+          codigo: 'FORBIDDEN',
+          erro: 'Somente o desenvolvedor pode autorizar o download do aplicativo'
+        });
+      }
+      try {
+        const user = await db.getUserById(req.params.id);
+        if (!user || userTenant(user) !== String(req.tenantId || 'default')) {
+          return res.status(404).json({ codigo: 'NOT_FOUND', erro: 'Usuario nao encontrado' });
+        }
+        const allowed = req.body?.allowed;
+        if (typeof allowed !== 'boolean') {
+          return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Informe allowed como true ou false' });
+        }
+        if (isDeveloperEmail(user.email) && !allowed) {
+          return res.status(400).json({
+            codigo: 'VALIDATION_ERROR',
+            erro: 'A conta do desenvolvedor sempre tem acesso ao aplicativo'
+          });
+        }
+        const fields = { pwa_allowed: allowed ? 1 : 0 };
+        const updated = await updateUser(user.id, fields);
+        log('info', 'auth.pwa_access_updated', { userId: user.id, by: req.user.id, allowed });
+        await recordAudit(req, 'pwa_access_updated', {
+          email: user.email, userId: user.id, tenantId: userTenant(user), success: true
+        });
+        return res.json({ ok: true, user: publicUser(updated || { ...user, ...fields }) });
+      } catch (error) {
+        return res.status(500).json({ codigo: 'AUTH_ERROR', erro: error.message });
+      }
+    });
+
     app.post('/api/auth/users/:id/2fa/reset', async (req, res) => {
       if (!isAdmin(req)) return forbid(res, req);
       try {
@@ -956,6 +1005,7 @@ module.exports = {
   publicUser,
   isDeveloperEmail,
   isMustChangePassword,
+  isPwaAllowed,
   normalizeAllowedTabs,
   DEVELOPER_EMAIL,
   PANEL_TABS,

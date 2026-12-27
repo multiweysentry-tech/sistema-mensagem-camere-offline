@@ -417,6 +417,7 @@ async function createUser(user) {
     password_changed_at: null,
     must_change_password: 0,
     allowed_tabs: null,
+    pwa_allowed: 0,
     created_at: new Date().toISOString(),
     ...user,
     tenant_id: user.tenantId || user.tenant_id || 'default'
@@ -424,13 +425,15 @@ async function createUser(user) {
   if (row.allowed_tabs === undefined) {
     row.allowed_tabs = Array.isArray(user.allowedTabs) ? JSON.stringify(user.allowedTabs) : null;
   }
+  if (row.pwa_allowed === undefined || row.pwa_allowed === null) row.pwa_allowed = 0;
+  else row.pwa_allowed = row.pwa_allowed ? 1 : 0;
   state.users.set(row.id, row);
   return getUserById(row.id);
 }
 const USER_UPDATE_FIELDS = new Set([
   'name', 'role', 'password_hash', 'failed_attempts', 'locked_until',
   'last_login_at', 'totp_secret', 'totp_enabled', 'password_changed_at',
-  'must_change_password', 'allowed_tabs'
+  'must_change_password', 'allowed_tabs', 'pwa_allowed'
 ]);
 async function updateUser(id, fields) {
   const row = state.users.get(id);

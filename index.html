@@ -5,6 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="csp-nonce" content="__CSP_NONCE__">
 <title>Painel de câmeras offline – OFF ZERO</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0f5c57">
+<meta name="application-name" content="OFF ZERO">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="OFF ZERO">
+<link rel="icon" type="image/png" sizes="192x192" href="/pwa/icon-192.png">
+<link rel="apple-touch-icon" href="/pwa/icon-180.png">
 <script>if(['127.0.0.1','localhost','::1'].includes(location.hostname))document.write('<script src="/socket.io/socket.io.js"><\/script>');</script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
 <script src="/phone-utils.js"></script>
@@ -135,6 +144,9 @@ body.login-bg main{max-width:none;min-height:100vh;padding:clamp(20px,4vw,64px);
 @media (max-width:900px){body.login-bg{background-attachment:scroll}body.login-bg main{justify-content:center;padding:20px}}
 @media (max-width:420px){.login-card{padding:22px 18px}}
 @media (max-width:820px){.app{grid-template-columns:1fr}aside{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}nav{display:flex;overflow-x:auto}nav button{border-left:0;border-bottom:3px solid transparent;white-space:nowrap;width:auto;border-radius:0}nav button.on{border-bottom-color:var(--brand)}.two{grid-template-columns:1fr}main{padding:16px}}
+.pwa-modal{position:fixed;inset:0;z-index:70;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(3,7,11,.72)}
+.pwa-card{width:min(480px,100%);background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:18px;box-shadow:0 24px 70px rgba(0,0,0,.5)}
+.pwa-card .note{background:var(--ambbg);color:var(--ink);border:1px solid var(--line)}
 </style>
 </head>
 <body>
@@ -142,6 +154,7 @@ body.login-bg main{max-width:none;min-height:100vh;padding:clamp(20px,4vw,64px);
 <aside>
  <div class="logo" aria-label="OFF ZERO"><span class="off">OFF</span> ZERO</div>
  <nav id="nav"></nav>
+ <button class="themebtn" id="install-app" style="display:none" onclick="installPwa()">Baixar app</button>
  <button class="themebtn" id="theme">Alternar tema</button>
  <button class="themebtn" id="logout" style="display:none">Sair</button>
 </aside>
@@ -150,6 +163,12 @@ body.login-bg main{max-width:none;min-height:100vh;padding:clamp(20px,4vw,64px);
 </main>
 </div>
 <div class="toast" id="toast"></div>
+<div class="pwa-modal" id="pwa-help" style="display:none" role="dialog" aria-modal="true" aria-labelledby="pwa-help-title" onclick="if(event.target===this)closePwaHelp()">
+ <div class="pwa-card">
+  <div class="gh"><b id="pwa-help-title">Instalar o aplicativo OFF ZERO</b><button class="btn s" onclick="closePwaHelp()">Fechar</button></div>
+  <div id="pwa-help-body"></div>
+ </div>
+</div>
 <!--__NOC_PAINEL_INICIO__-->
 <template id="nocPainelTemplate">
 <style>
@@ -1143,8 +1162,10 @@ let currentUser=null,authRequired=false,authError="";
 let loginNeeds2fa=false,loginDraft={email:"",password:""};
 let usersList=[],usersNotice="",twofaSetup=null,auditEvents=[];
 let securityState=null,securityAlerts=[],securityNotice="";
+let pwaPrompt=null,pwaInstalled=false,pwaSwRegistration=null,pwaManifestActive=false,pwaCleanupForUser="";
 const isAdmin=()=>currentUser?.role==="admin";
 const isDeveloper=()=>Boolean(currentUser&&currentUser.role==="admin"&&(currentUser.isDeveloper||String(currentUser.email||"").trim().toLowerCase()==="admin@multiweysentry.com.br"));
+const canInstallPwa=()=>Boolean(currentUser&&(currentUser.pwaAllowed||isDeveloper()));
 const TAB_KEYS=TABS.map(t=>t.k);
 function allowedTabsFor(user){
  if(!user)return authRequired?[]:TAB_KEYS.filter(k=>k!=="users"&&k!=="security");
@@ -1215,12 +1236,112 @@ async function doLogin(){
 }
 async function doLogout(){
  try{await apiRequest("/api/auth/logout",{method:"POST"})}catch(e){}
- currentUser=null;authRequired=true;instances=[];loginNeeds2fa=false;loginDraft={email:"",password:""};usersList=[];usersNotice="";twofaSetup=null;securityState=null;securityAlerts=[];securityNotice="";draw();
+ currentUser=null;authRequired=true;instances=[];loginNeeds2fa=false;loginDraft={email:"",password:""};usersList=[];usersNotice="";twofaSetup=null;securityState=null;securityAlerts=[];securityNotice="";pwaPrompt=null;pwaCleanupForUser="";
+ unregisterPwaServiceWorker();
+ draw();
 }
 async function afterLogin(){
  if(currentUser?.mustChangePassword){draw();return}
  await Promise.allSettled([loadFromApi(),loadInstances(),loadConversations(),loadWaStatus(),loadDeliveries(),loadDiag(),loadTemplates(),isDeveloper()?loadSecurity():Promise.resolve()]);
  draw();
+}
+function pwaInstalledMode(){
+ try{return Boolean((window.matchMedia&&window.matchMedia("(display-mode: standalone)").matches)||window.navigator.standalone===true)}catch(e){return false}
+}
+function pwaEligible(){
+ return Boolean(!authRequired&&currentUser&&!currentUser.mustChangePassword&&canInstallPwa());
+}
+function syncPwaManifest(enabled){
+ const existing=document.querySelector('link[rel="manifest"]');
+ if(enabled){
+  if(pwaManifestActive&&existing)return;
+  document.querySelectorAll('link[rel="manifest"]').forEach(el=>el.remove());
+  const link=document.createElement("link");
+  link.rel="manifest";link.id="pwa-manifest";link.href="/manifest.webmanifest";
+  document.head.appendChild(link);
+  pwaManifestActive=true;
+ }else if(existing||pwaManifestActive){
+  document.querySelectorAll('link[rel="manifest"]').forEach(el=>el.remove());
+  pwaManifestActive=false;
+ }
+}
+async function registerPwaServiceWorker(){
+ if(!("serviceWorker" in navigator)||!window.isSecureContext)return null;
+ if(pwaSwRegistration)return pwaSwRegistration;
+ try{
+  pwaSwRegistration=await navigator.serviceWorker.register("/sw.js",{scope:"/"});
+ }catch(e){pwaSwRegistration=null}
+ return pwaSwRegistration;
+}
+async function unregisterPwaServiceWorker(){
+ pwaSwRegistration=null;
+ if(!("serviceWorker" in navigator))return;
+ try{
+  const registrations=await navigator.serviceWorker.getRegistrations();
+  await Promise.all(registrations.filter(reg=>{try{return new URL(reg.scope).pathname==="/"}catch(e){return false}}).map(reg=>reg.unregister()));
+  if("caches" in window){
+   const keys=await caches.keys();
+   await Promise.all(keys.filter(key=>key.startsWith("off-zero-pwa-")).map(key=>caches.delete(key)));
+  }
+ }catch(e){}
+}
+function syncPwaAccess(){
+ const eligible=pwaEligible();
+ const btn=document.getElementById("install-app");
+ if(btn){
+  const launched=pwaInstalled||pwaInstalledMode();
+  btn.style.display=eligible?"block":"none";
+  btn.textContent=launched?"App instalado":"Baixar app";
+  btn.disabled=eligible&&launched;
+  btn.title=eligible?(launched?"O aplicativo OFF ZERO já está instalado neste dispositivo":"Baixar e instalar o sistema como aplicativo"):"";
+ }
+ syncPwaManifest(eligible);
+ if(eligible){
+  pwaCleanupForUser="";
+  registerPwaServiceWorker();
+  return;
+ }
+ const revoked=Boolean(currentUser&&!currentUser.mustChangePassword&&!canInstallPwa());
+ if(revoked){
+  const key=String(currentUser?.id||"");
+  if(pwaCleanupForUser!==key){pwaCleanupForUser=key;unregisterPwaServiceWorker()}
+ }else if(!currentUser){
+  pwaCleanupForUser="";
+ }
+}
+function pwaPlatformHint(){
+ const ua=String(navigator.userAgent||"");
+ const ios=/iPad|iPhone|iPod/.test(ua)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+ if(ios)return "No iPhone/iPad (Safari): toque em Compartilhar → Adicionar à Tela de Início → Adicionar.";
+ if(/Android/i.test(ua))return "No Android (Chrome/Edge): toque no menu ⋮ → Instalar aplicativo (ou Adicionar à tela inicial).";
+ return "No computador (Chrome/Edge): clique no ícone de instalação na barra de endereço ou abra o menu ⋮ → Instalar OFF ZERO.";
+}
+function openPwaHelp(){
+ const body=document.getElementById("pwa-help-body");
+ if(body)body.innerHTML=`<p class="sub" style="padding:6px 0 10px">Seu usuário está autorizado pelo desenvolvedor a instalar o sistema como aplicativo.</p><div class="note">${esc(pwaPlatformHint())}</div><p class="sub" style="padding:10px 0 0">Se a opção de instalação não aparecer, atualize a página e aguarde o carregamento do painel antes de tentar novamente.</p>`;
+ const modal=document.getElementById("pwa-help");
+ if(modal)modal.style.display="flex";
+}
+function closePwaHelp(){
+ const modal=document.getElementById("pwa-help");
+ if(modal)modal.style.display="none";
+}
+async function installPwa(){
+ if(!pwaEligible()){toast("Seu usuário não está autorizado a baixar o aplicativo");return}
+ try{await apiRequest("/api/pwa/install")}catch(e){toast(e.message||"Instalação não autorizada");return}
+ if(pwaInstalled||pwaInstalledMode()){toast("O aplicativo OFF ZERO já está instalado neste dispositivo");return}
+ await registerPwaServiceWorker();
+ if(pwaPrompt){
+  const promptEvent=pwaPrompt;pwaPrompt=null;
+  try{
+   promptEvent.prompt();
+   const choice=await promptEvent.userChoice;
+   if(choice&&choice.outcome==="accepted")toast("Instalação do aplicativo iniciada");
+   else toast("Instalação cancelada. Use o botão Baixar app quando quiser instalar.");
+  }catch(e){openPwaHelp()}
+  return;
+ }
+ openPwaHelp();
 }
 async function loadFromApi(){
   try{
@@ -1622,6 +1743,13 @@ function usersView(){
        <button class="btn p" data-user-action="save-tabs" data-user-id="${q(item.id)}">Salvar funções</button>
       </div>
      </div>`;
+  const pwaBlock=!dev?"":isDevAccount
+   ? `<p class="sub" style="padding:8px 0 0">Aplicativo PWA: download sempre liberado para o desenvolvedor.</p>`
+   : `<div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
+      <div class="gh"><b>Aplicativo PWA</b>${item.pwaAllowed?'<span class="tag g">Download liberado</span>':'<span class="tag">Download bloqueado</span>'}</div>
+      <p class="sub" style="padding:4px 0">Autorize este usuário a baixar e instalar o sistema como aplicativo no celular ou computador.</p>
+      <div class="act"><button class="btn ${item.pwaAllowed?"s":"p"}" data-user-action="toggle-pwa" data-user-id="${q(item.id)}" data-pwa-allowed="${item.pwaAllowed?1:0}">${item.pwaAllowed?"Revogar download do app":"Autorizar download do app"}</button></div>
+     </div>`;
   return `<div class="grp" style="--c:${item.role==="admin"?"#38bdf8":"#64748b"}">
    <div class="gh"><b>${esc(item.name||item.email)}</b><span class="act"><span class="tag ${item.role==="admin"?"b":""}">${item.role==="admin"?"Administrador":"Somente leitura"}</span>${item.totpEnabled?`<span class="tag g">2FA ativo</span>`:""}${item.mustChangePassword?`<span class="tag a">Troca de senha pendente</span>`:""}${locked?`<span class="tag r">bloqueado</span>`:""}${self?`<span class="tag a">Você</span>`:""}</span></div>
    <p class="sub" style="padding:6px 0">${esc(item.email)}${item.lastLoginAt?` · último acesso ${esc(fmt(item.lastLoginAt))}`:""}${locked?` · bloqueado até ${esc(fmt(item.lockedUntil))}`:""}</p>
@@ -1637,9 +1765,10 @@ function usersView(){
    </div>
    <p class="sub" style="padding:6px 0 0">Senha inicial definida pelo desenvolvedor: no primeiro acesso o usuário será obrigado a cadastrar uma nova senha.</p>`:""}
    ${permBlock}
+   ${pwaBlock}
   </div>`;
  }).join("");
- const eventLabels={login_success:"Login",login_failed:"Falha de login",login_blocked:"Login bloqueado",account_locked:"Conta bloqueada",login_2fa_failed:"Falha 2FA",password_changed:"Senha alterada",password_reset:"Senha redefinida",initial_password_set:"Senha inicial definida",permissions_updated:"Funções atualizadas",user_created:"Usuário criado",user_deleted:"Usuário excluído","2fa_enabled":"2FA ativado","2fa_disabled":"2FA desativado","2fa_reset":"2FA redefinido"};
+ const eventLabels={login_success:"Login",login_failed:"Falha de login",login_blocked:"Login bloqueado",account_locked:"Conta bloqueada",login_2fa_failed:"Falha 2FA",password_changed:"Senha alterada",password_reset:"Senha redefinida",initial_password_set:"Senha inicial definida",permissions_updated:"Funções atualizadas",pwa_access_updated:"Acesso ao app PWA atualizado",user_created:"Usuário criado",user_deleted:"Usuário excluído","2fa_enabled":"2FA ativado","2fa_disabled":"2FA desativado","2fa_reset":"2FA redefinido"};
  const auditRows=auditEvents.map(ev=>`<div class="lg"><span>${esc(fmt(ev.createdAt))}</span><span>${esc(eventLabels[ev.event]||ev.event)}</span><span>${esc(ev.email||"—")}</span><span>${esc(ev.ip||"")}</span></div>`).join("")||`<div class="empty">Nenhum evento de auditoria registrado.</div>`;
  const twofa=me.totpEnabled
   ? `<p class="sub" style="padding:6px 0">2FA está ativo na sua conta. Para desativar, confirme sua senha.</p>
@@ -1658,7 +1787,7 @@ function usersView(){
    ${usersNotice?`<div class="note">${esc(usersNotice)}</div>`:""}
    <div class="box" style="margin-bottom:16px">
     <div class="gh"><b>Nova conta</b></div>
-    <p class="sub" style="padding:6px 0">Administradores podem gerenciar contas e dados; somente leitura apenas consulta o painel. O desenvolvedor pode limitar quais funções cada usuário vê no sistema.</p>
+    <p class="sub" style="padding:6px 0">Administradores podem gerenciar contas e dados; somente leitura apenas consulta o painel. O desenvolvedor pode limitar quais funções cada usuário vê no sistema e autorizar o download do aplicativo PWA.</p>
     <label>Nome</label><input id="nu-name" type="text" maxlength="120" placeholder="Nome do usuário">
     <label>E-mail</label><input id="nu-email" type="email" autocomplete="off" placeholder="usuario@empresa.com">
     <label>Papel</label><select id="nu-role"><option value="viewer">Somente leitura</option><option value="admin">Administrador</option></select>
@@ -1753,6 +1882,18 @@ async function saveUserTabs(id){
   toast("Funções atualizadas");
   await loadUsers();
  }catch(e){toast(`Falha ao salvar funções: ${e.message}`)}
+}
+async function toggleUserPwa(id,allowed){
+ const item=usersList.find(u=>u.id===id);
+ if(!item)return;
+ if(!allowed&&!confirm(`Revogar o download do aplicativo PWA de ${item.email}?`))return;
+ try{
+  await apiRequest(`/api/auth/users/${encodeURIComponent(id)}/pwa`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({allowed})});
+  usersNotice=allowed?`Download do aplicativo PWA autorizado para ${item.email}.`:`Download do aplicativo PWA revogado para ${item.email}.`;
+  toast(allowed?"Download do app autorizado":"Download do app revogado");
+  if(id===currentUser?.id){currentUser={...currentUser,pwaAllowed:allowed};draw()}
+  await loadUsers();
+ }catch(e){toast(`Falha ao atualizar acesso ao app: ${e.message}`)}
 }
 async function resetUser2fa(id){
  const item=usersList.find(u=>u.id===id);
@@ -2387,6 +2528,7 @@ function dash(){
 function pushIds(){const e=$("#f-id");if(!e)return;e.value.split(/[,;\s]+/).map(x=>x.trim().toUpperCase()).filter(Boolean).forEach(i=>{if(!pend.includes(i))pend.push(i)});e.value="";draw()}
 function focusId(){const e=$("#f-id");if(e)e.focus()}
 function draw(){
+ syncPwaAccess();
  if(authRequired){document.body.classList.add("login-bg");$("#nav").innerHTML="";$("#view").innerHTML=loginView();document.querySelector("main")?.classList.remove("noc-full");return}
  document.body.classList.remove("login-bg");
  if(currentUser?.mustChangePassword){$("#nav").innerHTML="";$("#logout").style.display=currentUser?"block":"none";$("#view").innerHTML=firstAccessView();document.querySelector("main")?.classList.remove("noc-full");return}
@@ -2456,7 +2598,7 @@ const secScan=e.target.closest("[data-sec-scan]");if(secScan)return runSecurityS
 const conversation=e.target.closest("[data-open-jid]");if(conversation)return loadMessages(conversation.dataset.openJid);
 const consentBtn=e.target.closest("[data-consent-phone]");if(consentBtn)return setContactConsent(consentBtn.dataset.consentPhone,consentBtn.dataset.consentOpt==="1");
 const unblockBtn=e.target.closest("[data-unblock-phone]");if(unblockBtn)return unblockPhone(unblockBtn.dataset.unblockPhone);
-const userBtn=e.target.closest("[data-user-action]");if(userBtn){const action=userBtn.dataset.userAction,id=userBtn.dataset.userId;if(action==="role")return toggleUserRole(id);if(action==="password")return resetUserPassword(id);if(action==="initial-password")return setInitialUserPassword(id);if(action==="save-tabs")return saveUserTabs(id);if(action==="all-tabs")return setAllUserTabs(id);if(action==="reset2fa")return resetUser2fa(id);if(action==="delete")return deleteUser(id)}
+const userBtn=e.target.closest("[data-user-action]");if(userBtn){const action=userBtn.dataset.userAction,id=userBtn.dataset.userId;if(action==="role")return toggleUserRole(id);if(action==="password")return resetUserPassword(id);if(action==="initial-password")return setInitialUserPassword(id);if(action==="save-tabs")return saveUserTabs(id);if(action==="all-tabs")return setAllUserTabs(id);if(action==="toggle-pwa")return toggleUserPwa(id,userBtn.dataset.pwaAllowed!=="1");if(action==="reset2fa")return resetUser2fa(id);if(action==="delete")return deleteUser(id)}
 const instBtn=e.target.closest("[data-inst-action]");if(instBtn){const action=instBtn.dataset.instAction,id=instBtn.dataset.instId;if(action==="select")return selectInstance(id);return instanceAction(action,id)}
 const template=e.target.closest("[data-template-id]");if(template){tplActive=template.dataset.templateId;return draw()}
 const removeTemplate=e.target.closest("[data-template-delete]");if(removeTemplate)return deleteTemplate(removeTemplate.dataset.templateDelete);
@@ -2482,6 +2624,9 @@ document.addEventListener("keydown",e=>{if(e.target.id==="f-id"&&(e.key==="Enter
 document.addEventListener("input",e=>{const t=e.target;if(t.id==="f-r"){fv.r=t.value;const k=respKeyFrom(t.value,$("#f-p").value);if(phones[k]){fv.p=phones[k];$("#f-p").value=fv.p}}if(t.id==="f-p")fv.p=t.value});
 $("#theme").onclick=()=>{const d=document.documentElement,dark=getComputedStyle(d).colorScheme==="dark";d.dataset.theme=dark?"light":"dark"};
 $("#logout").onclick=doLogout;
+window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();pwaPrompt=e;});
+window.addEventListener("appinstalled",()=>{pwaInstalled=true;pwaPrompt=null;toast("Aplicativo OFF ZERO instalado");syncPwaAccess();});
+document.addEventListener("keydown",e=>{if(e.key==="Escape")closePwaHelp()});
 setInterval(()=>{if(tab==="analisando")draw()},60000);
 setInterval(()=>{if(tab==="whatsapp"&&(waState.status==="qr"||waState.status==="connecting"))loadWaStatus()},3000);
 setInterval(()=>{if(tab==="offline"){loadWaStatus();loadDeliveries()}},7000);
