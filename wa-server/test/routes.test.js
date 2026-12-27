@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import test from 'node:test';
 import { createRoutes } from '../src/routes.js';
+import { textFromMessage } from '../src/messages.js';
 
 const logger = { info() {}, warn() {}, error() {} };
 
@@ -67,6 +68,64 @@ test('status e QR sao protegidos e refletem o estado da sessao', async t => {
     resposta = await fetch(`${url}/qr?json=1`, { headers });
     assert.equal((await resposta.json()).qr, estado.qr);
   });
+});
+
+test('enviar aceita 4 opcoes clicaveis e rejeita mais de 4', async t => {
+  const { app, estado } = servicoDeTeste();
+  estado.status = 'conectado';
+  await comServidor(t, app, async url => {
+    const headers = { 'x-api-key': 'chave-teste', 'Content-Type': 'application/json' };
+    const quatro = [
+      { id: '1', text: 'Estou verificando' },
+      { id: '2', text: 'Preciso de suporte' },
+      { id: '3', text: 'Já resolvi' },
+      { id: '4', text: 'Não sou responsável' }
+    ];
+
+    let resposta = await fetch(`${url}/enviar`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ numero: '1199990000', texto: 'Olá', opcoes: quatro })
+    });
+    assert.equal(resposta.status, 202);
+    assert.equal(estado.enfileirados.length, 1);
+    assert.equal(estado.enfileirados[0].opcoes.length, 4);
+    assert.equal(estado.enfileirados[0].opcoes[3].id, '4');
+
+    resposta = await fetch(`${url}/enviar`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        numero: '1199990000',
+        texto: 'Olá',
+        opcoes: [...quatro, { id: '5', text: 'Quinta opção' }]
+      })
+    });
+    assert.equal(resposta.status, 400);
+    const erro = await resposta.json();
+    assert.equal(erro.codigo, 'VALIDATION_ERROR');
+    assert.match(erro.erro, /2 a 4 op/);
+    assert.equal(estado.enfileirados.length, 1);
+  });
+});
+
+test('mensagens de lista e respostas interativas selecionam a opcao correta', () => {
+  assert.equal(textFromMessage({
+    listResponseMessage: {
+      title: 'Não sou responsável',
+      singleSelectReply: { selectedRowId: '4' }
+    }
+  }), '4');
+  assert.equal(textFromMessage({
+    interactiveResponseMessage: {
+      singleSelectReply: { selectedRowId: '4' }
+    }
+  }), '4');
+  assert.equal(textFromMessage({
+    interactiveResponseMessage: {
+      nativeFlowResponseMessage: { paramsJson: JSON.stringify({ id: 'op_4', display_text: 'Não sou responsável' }) }
+    }
+  }), '4');
 });
 
 test('enviar recusa sessao desconectada e enfileira quando conectado', async t => {

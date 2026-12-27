@@ -26,8 +26,8 @@ function validarTexto(texto) {
 
 function validarOpcoes(opcoes) {
   if (opcoes === undefined || opcoes === null) return [];
-  if (!Array.isArray(opcoes) || opcoes.length < 2 || opcoes.length > 3) {
-    throw erro(400, 'Informe de 2 a 3 opções clicáveis', 'VALIDATION_ERROR');
+  if (!Array.isArray(opcoes) || opcoes.length < 2 || opcoes.length > 4) {
+    throw erro(400, 'Informe de 2 a 4 opções clicáveis', 'VALIDATION_ERROR');
   }
   return opcoes.map((opcao, index) => ({
     id: String(opcao?.id || `op_${index + 1}`).slice(0, 40),

@@ -96,6 +96,108 @@ test('Meta Cloud API surfaces API errors and requires an approved bot template',
   );
 });
 
+test('Meta Cloud API retries with the legacy 3-button template and sends complementary text on 132000', async () => {
+  const payloads = [];
+  const wa = createMetaWhatsapp({
+    env: {
+      META_WA_ACCESS_TOKEN: 'test-token',
+      META_WA_PHONE_NUMBER_ID: 'phone-id',
+      META_WA_TEMPLATE_NAME: 'sentry_camera_offline'
+    },
+    fetch: async (url, options) => {
+      const body = JSON.parse(options.body);
+      payloads.push(body);
+      const buttonCount = body.type === 'template'
+        ? body.template.components.filter(component => component.type === 'button').length
+        : 0;
+      if (body.type === 'template' && buttonCount === 4) {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({ error: { message: 'Template rejected', code: 132000 } })
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ messages: [{ id: `wamid.${payloads.length}` }] }) };
+    }
+  });
+
+  const result = await wa.sendWithOptions('5511999999999', 'Offline:\n• Camera 1');
+  assert.equal(result.id, 'wamid.2');
+  assert.equal(result.modoEnvio, 'template-legado');
+  assert.equal(payloads.length, 3);
+  assert.equal(payloads[0].template.components.filter(component => component.type === 'button').length, 4);
+  assert.deepEqual(
+    payloads[1].template.components.filter(component => component.type === 'button').map(component => component.parameters[0].payload),
+    ['1', '2', '3']
+  );
+  assert.equal(payloads[2].type, 'text');
+  assert.match(payloads[2].text.body, /responda 4 ou NÃO SOU RESPONSÁVEL/);
+});
+
+test('Meta Cloud API keeps the legacy template delivery even if the complementary text fails', async () => {
+  let templateCalls = 0;
+  const wa = createMetaWhatsapp({
+    env: {
+      META_WA_ACCESS_TOKEN: 'test-token',
+      META_WA_PHONE_NUMBER_ID: 'phone-id',
+      META_WA_TEMPLATE_NAME: 'sentry_camera_offline'
+    },
+    fetch: async (url, options) => {
+      const body = JSON.parse(options.body);
+      if (body.type === 'text') {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({ error: { message: '24h window closed', code: 131047 } })
+        };
+      }
+      templateCalls += 1;
+      if (templateCalls === 1) {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({ error: { message: 'Template rejected', code: 132000 } })
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ messages: [{ id: 'wamid.legado' }] }) };
+    }
+  });
+
+  const result = await wa.sendWithOptions('5511999999999', 'Offline:\n• Camera 1');
+  assert.equal(result.id, 'wamid.legado');
+  assert.equal(result.modoEnvio, 'template-legado');
+  assert.equal(templateCalls, 2);
+});
+
+test('Meta Cloud API does not retry when explicit legacy 3 buttons are rejected with 132000', async () => {
+  const payloads = [];
+  const wa = createMetaWhatsapp({
+    env: {
+      META_WA_ACCESS_TOKEN: 'test-token',
+      META_WA_PHONE_NUMBER_ID: 'phone-id',
+      META_WA_TEMPLATE_NAME: 'sentry_camera_offline'
+    },
+    fetch: async (url, options) => {
+      payloads.push(JSON.parse(options.body));
+      return {
+        ok: false,
+        status: 400,
+        json: async () => ({ error: { message: 'Template rejected', code: 132000 } })
+      };
+    }
+  });
+
+  await assert.rejects(
+    wa.sendWithOptions('5511999999999', 'Offline:\n• Camera 1', [
+      { id: '1', text: 'Estou verificando' },
+      { id: '2', text: 'Preciso de suporte' },
+      { id: '3', text: 'Já resolvi' }
+    ]),
+    /Template rejected \(código 132000\)/
+  );
+  assert.equal(payloads.length, 1);
+});
+
 test('Meta webhook validates handshake and HMAC, then processes delivery and replies', async t => {
   const delivery = {
     id: 'wamid.delivery',

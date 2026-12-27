@@ -65,7 +65,7 @@ Detalhes importantes:
 O adaptador oficial funciona no servidor local ou no deploy Vercel. Para testar sem mexer no número que já está ativo no aplicativo móvel, comece pelo número de teste oferecido no painel Meta:
 
 1. No Meta for Developers, crie/configure um app com o produto WhatsApp e use o **Phone Number ID** e um token de acesso com `whatsapp_business_messaging` e `whatsapp_business_management`. No modo de teste, adicione e confirme o telefone destinatário permitido pela Meta.
-2. Crie e envie para aprovação um template de categoria **Utility**, idioma `pt_BR`, chamado `sentry_camera_offline` (ou outro nome definido em `META_WA_TEMPLATE_NAME`). O corpo deve conter exatamente um parâmetro `{{1}}`, por exemplo: `O Sentry identificou estas câmeras offline: {{1}}. Escolha uma opção abaixo para atualizar o status.` Inclua três botões de resposta rápida: **Estou verificando**, **Preciso de suporte** e **Já resolvi**.
+2. Crie e envie para aprovação um template de categoria **Utility**, idioma `pt_BR`, chamado `sentry_camera_offline` (ou outro nome definido em `META_WA_TEMPLATE_NAME`). O corpo deve conter exatamente um parâmetro `{{1}}`, por exemplo: `O Sentry identificou estas câmeras offline: {{1}}. Escolha uma opção abaixo para atualizar o status.` Inclua quatro botões de resposta rápida: **Estou verificando**, **Preciso de suporte**, **Já resolvi** e **Não sou responsável**. Templates antigos aprovados com apenas os três primeiros botões continuam funcionando: em `132000` o envio é refeito com o template legado de 3 botões e uma mensagem de texto complementar orienta a responder `4` ou `NÃO SOU RESPONSÁVEL`.
 3. Configure as variáveis no `.env` local ou nas variáveis de ambiente do projeto Vercel, sem compartilhar nem versionar os valores:
 
    ```dotenv
@@ -105,7 +105,7 @@ DATAFY_WA_TEMPLATE_LANGUAGE=pt_BR
 DATAFY_WA_TENANT_ID=default
 ```
 
-`DATAFY_WA_WEBHOOK_SECRET` é o segredo `whsec_...` exibido na aba Webhooks do canal Datafy; ele é diferente do token `sk_live_`. Cadastre nessa aba o callback `https://SEU_DOMINIO/api/whatsapp/datafy/webhook` com o evento `messages`. A integração valida a assinatura HMAC da Datafy e os timestamps, e só marca a mensagem como entregue após receber o status correspondente. Mensagens livres dependem da janela de atendimento de 24 horas; fora dela, use um template aprovado. Para bots com botões, configure um template Utility aprovado contendo `{{1}}` e os três botões padrão descritos acima.
+`DATAFY_WA_WEBHOOK_SECRET` é o segredo `whsec_...` exibido na aba Webhooks do canal Datafy; ele é diferente do token `sk_live_`. Cadastre nessa aba o callback `https://SEU_DOMINIO/api/whatsapp/datafy/webhook` com o evento `messages`. A integração valida a assinatura HMAC da Datafy e os timestamps, e só marca a mensagem como entregue após receber o status correspondente. Mensagens livres dependem da janela de atendimento de 24 horas; fora dela, use um template aprovado. Para bots com botões, configure um template Utility aprovado contendo `{{1}}` e os quatro botões padrão descritos acima; se o template configurado não estiver aprovado (`132001`), o fallback interativo usa botões de resposta até 3 opções e lista interativa (`Escolher opção`) quando houver 4 opções.
 
 O envio aceito pela API não prova entrega. Sem o webhook assinado, os envios permanecem pendentes. Se um token `sk_live_` foi compartilhado fora de um cofre de segredos, revogue/rotacione-o na Datafy antes de adicioná-lo à Vercel; nunca o coloque no código, Git ou chat.
 
@@ -130,8 +130,8 @@ Sem Postgres, o adaptador serverless usa uma fila em memória apenas para não q
 
 - Ao cadastrar um responsável, o painel valida o DDD brasileiro (com ou sem DDI `55`) e consulta o WhatsApp, bloqueando números inexistentes. Se a consulta estiver indisponível, o cadastro prossegue com aviso.
 - Toda normalização de telefone usa a única regra em `phone-utils.js` (compartilhada pelo painel): aceita JID `@s.whatsapp.net`/`@c.us`, máscara, zero à esquerda e número sem DDI. A chave de comparação `DDD + últimos 8 dígitos` cruza o contato do WhatsApp com o cadastro mesmo quando o 9º dígito não foi informado; o 9º dígito não é inventado no cadastro. No envio pelo servidor Baileys persistente, números legados de 10 dígitos recebem o 9º dígito apenas para a consulta no WhatsApp — se o número não existir, o envio é recusado com 400.
-- O envio de avisos usa opções clicáveis para o cliente no WhatsApp: **Estou verificando**, **Preciso de suporte** e **Já resolvi**. Se o WhatsApp não aceitar as opções interativas, o envio falha explicitamente em vez de registrar como enviado um texto sem botões.
-- As respostas dos botões (ou os números digitados) atualizam o status automaticamente.
+- O envio de avisos usa opções clicáveis para o cliente no WhatsApp: **Estou verificando**, **Preciso de suporte**, **Já resolvi** e **Não sou responsável**. Se o WhatsApp não aceitar as opções interativas, o envio falha explicitamente em vez de registrar como enviado um texto sem botões.
+- As respostas dos botões (ou os números digitados) atualizam o status automaticamente. A quarta opção (`4`, `Não sou responsável`, `Número errado`, `Não é comigo`) remove o consentimento, bloqueia o contato, devolve as câmeras ativas para `Pendente` com a observação `Responsável informou que não é responsável`, registra o log `RESPOSTA_RECEBIDA` e envia uma confirmação; câmeras `Resolvido` permanecem intactas.
 - A confirmação de entrega vem do receipt do aparelho destinatário (`DELIVERY_ACK`, status `3`), capturado em `messages.update` e no callback bruto `CB:receipt`. O envio interativo usa apenas o nó `<biz>` para renderizar os botões; **não** incluir `<bot biz_bot="1">`, porque mensagens marcadas como bot não geram receipt de entrega e ficariam presas em `unconfirmed`.
 - Se o WhatsApp aceitar o relay mas não confirmar a entrega em 12 segundos, o painel registra o envio como não confirmado e não marca a câmera como notificada. A tentativa fica protegida contra duplicação automática por 24 horas.
 - O painel e o backend permitem apenas um envio interativo por contato e instância de cada vez.
@@ -153,6 +153,15 @@ Sem Postgres, o adaptador serverless usa uma fila em memória apenas para não q
 - **Importação PDF:** exige `pdfBase64` no HTTP (caminho local nunca vem do cliente), valida os magic bytes `%PDF-`, limita o arquivo a 15 MB, o texto extraído a 2 MB e as atribuições a 5000.
 - **Importação NOC:** CSV limitado a 12 MB e 20000 linhas; bots/atribuições limitados a 5000 itens e 5000 atribuições; grupos limitados a 1000 com até 2000 IDs cada. O servidor aceita apenas `csv`, `filename` (nome base), `items`, `groups` e `dryRun`; `filePath` é ignorado. Arquivos em `/api/noc/arquivos` têm o nome sanitizado e CSV vazio/inválido retorna `NOC_FILE_ERROR`.
 - **Webhooks:** payloads Baileys e Meta/Datafy têm limites de arrays/campos (ex.: 50 câmeras, 50 entries, 200 mensagens), timestamps saneados e emissão Socket.IO restrita à sala `tenant:<tenantId>`.
+
+## Segurança 24h (aba SECURITY)
+
+- A aba **SECURITY** é exclusiva do desenvolvedor (`DEVELOPER_EMAIL`, padrão `admin@multiweysentry.com.br`, com papel `admin`). Outros usuários, inclusive administradores comuns, não veem a aba e recebem `403 FORBIDDEN` nas rotas `/api/security/*`; a tentativa gera alerta `access_denied`.
+- O bot de segurança (`lib/security-bot.js`) monitora o sistema continuamente e registra alertas na tabela `security_alerts` (por tenant). Ele detecta força bruta (`5` falhas de login do mesmo IP em 15 min), bloqueio de conta, falha de 2FA, login em conta bloqueada, login após falhas, CSRF bloqueado, excesso de requisições, assinatura inválida de webhook, caminho malicioso (WordPress, `.env`, `.git`, path traversal etc.), sessão inválida e acesso negado.
+- Alertas são deduplicados por fingerprint (mesmo tipo/IP/caminho/e-mail) por 5 minutos e enviados em tempo real ao painel pelo evento Socket.IO `security:alert`; a aba também atualiza por polling a cada 15 segundos. O desenvolvedor pode disparar uma varredura manual e marcar alertas como lidos individualmente ou em massa.
+- Em processo persistente (`npm start`), o bot executa uma varredura periódica de `auth_events` a cada 60 segundos. Na Vercel (serverless), a varredura roda sob demanda ao abrir a aba `/api/security/status`, com throttle de 15 segundos.
+- Canais externos opcionais: `SECURITY_ALERT_WEBHOOK_URL` (POST JSON `{ event: "security.alert", alert }`) e `SECURITY_ALERT_WHATSAPP_TO` (envia o resumo formatado pelo WhatsApp configurado). Ajuste `SECURITY_SCAN_INTERVAL_MS` (mínimo 5000) e `SECURITY_DEDUPE_MS`.
+- A implementação é nativa do projeto, sem pacote de terceiros, e os alertas nunca bloqueiam a requisição original.
 
 ## Integração n8n
 
@@ -187,6 +196,10 @@ Os JSONs em `workflows/` são fluxos antigos para a API oficial Meta e permanece
 | `GET` | `/api/jobs` | Consulta da fila persistente |
 | `POST` | `/api/consent` | Registra ou remove autorização de mensagens |
 | `POST` | `/api/bots/billing/run`, `/api/bots/maintenance/run` | Execução manual dos bots |
+| `GET` | `/api/security/status` | Estado do bot de segurança e contagem de alertas (somente desenvolvedor) |
+| `GET` | `/api/security/alerts` | Lista alertas de segurança (`?limit=` até 500, `?status=open|acked|all`) |
+| `POST` | `/api/security/scan` | Executa uma varredura manual de `auth_events` |
+| `POST` | `/api/security/alerts/:id/ack`, `/api/security/alerts/ack-all` | Marca alerta(s) como lido(s) |
 
 ## WhatsApp persistente (`wa-server/`)
 
@@ -215,6 +228,7 @@ Defina estas variáveis de ambiente no projeto da Vercel (o `.env` local não é
 - Para usar a API oficial pela Datafy: `WHATSAPP_PROVIDER=datafy`, `DATAFY_WA_ACCESS_TOKEN`, `DATAFY_WA_WEBHOOK_SECRET`, `DATAFY_WA_TEMPLATE_NAME` e `DATAFY_WA_TEMPLATE_LANGUAGE`. O callback é `https://SEU_DOMINIO/api/whatsapp/datafy/webhook`, inscrito em `messages`. O `phone_number_id` é resolvido por `/me` ou pode ser definido em `DATAFY_WA_PHONE_NUMBER_ID`. Em Production, mantenha o timeout `DATAFY_WA_TIMEOUT_MS` em até 7000 ms.
 - **Recomendado:** `WA_SERVER_URL`, `WA_API_KEY` e `WEBHOOK_SECRET` para usar o servidor Baileys persistente em `wa-server/`. O módulo `lib/whatsapp.js` mantém as credenciais apenas no servidor e o painel passa a mostrar status real de entrega. Opcionalmente `WA_CONFIRM_TIMEOUT_MINUTES` (padrão 15).
 - Ponte legada: `WHATSAPP_BRIDGE_URL` e opcionalmente `WHATSAPP_BRIDGE_KEY` (usada somente se `WA_SERVER_URL`/`WA_API_KEY` não estiverem definidos).
+- **Bot SECURITY (opcional):** `SECURITY_ALERT_WEBHOOK_URL`, `SECURITY_ALERT_WHATSAPP_TO`, `SECURITY_SCAN_INTERVAL_MS` e `SECURITY_DEDUPE_MS`. O desenvolvedor é definido por `DEVELOPER_EMAIL` (padrão `admin@multiweysentry.com.br`).
 
 O painel publicado na Vercel **não mantém sessão WhatsApp por QR**. Com `WHATSAPP_PROVIDER=meta`, o envio usa templates aprovados e os status de entrega e respostas chegam por `POST /api/whatsapp/meta/webhook`. Com `WHATSAPP_PROVIDER=datafy`, a API Datafy aceita o envio e os status de entrega/respostas chegam por `POST /api/whatsapp/datafy/webhook`. Com `WA_SERVER_URL` configurado, o indicador da aba **Offline** consulta `/status` do servidor persistente e cada alerta exibe `na fila → enviada → entregue → lida` (ou `falhou` / `sem confirmação`) conforme os eventos assinados recebidos em `POST /api/whatsapp/webhook`. Sem webhook, o envio aceito não equivale a uma entrega. O botão **Conectar** da Central WhatsApp retorna `503` por design.
 
@@ -235,4 +249,4 @@ Para usar o sistema completo — WhatsApp, bots, fila e atualizações em tempo 
 
 ## Verificação
 
-Execute `npm test` para rodar os testes automatizados. Eles usam apenas bancos e sessões falsos em memória, sem contas reais e sem envio de mensagens para terceiros. A suíte inclui `hardening.test.js`, com cobertura de CSP/hashes/nonce, CSRF, rate limiting, auditoria, transições de status, allowlists/limites, consentimento/blocklist, importações PDF/NOC e webhooks Baileys/Meta.
+Execute `npm test` para rodar os testes automatizados. Eles usam apenas bancos e sessões falsos em memória, sem contas reais e sem envio de mensagens para terceiros. A suíte inclui `hardening.test.js`, com cobertura de CSP/hashes/nonce, CSRF, rate limiting, auditoria, transições de status, allowlists/limites, consentimento/blocklist, importações PDF/NOC e webhooks Baileys/Meta, além de `lib/security-bot.test.js`, que cobre o bot SECURITY, seus detectores, persistência, deduplicação, rotas exclusivas do desenvolvedor e hooks de autenticação/rede.

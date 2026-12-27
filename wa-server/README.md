@@ -50,7 +50,7 @@ Regras de `POST /enviar`:
 3. `sock.onWhatsApp()` valida o número; o **JID retornado** é usado no envio.
 4. A mensagem entra na fila; a resposta já traz o `id` da mensagem e o `id` da fila. O envio real acontece depois, com intervalo aleatório e limite por minuto.
 
-`opcoes` (opcional) são botões clicáveis `{ "id": "1", "text": "Estou verificando" }` (2 a 3 itens) — é o que a aba `#offline` usa para o responsável atualizar o status. `metadata` aceita `tenantId`, `instanceId` e `cameraIds`; esses dados voltam no webhook de status.
+`opcoes` (opcional) são botões clicáveis `{ "id": "1", "text": "Estou verificando" }` (2 a 4 itens: **Estou verificando**, **Preciso de suporte**, **Já resolvi** e **Não sou responsável**) — é o que a aba `#offline` usa para o responsável atualizar o status. Respostas de lista (`listResponseMessage`) e de seleção única (`singleSelectReply.selectedRowId`) também são reconhecidas. `metadata` aceita `tenantId`, `instanceId` e `cameraIds`; esses dados voltam no webhook de status.
 
 ### Eventos enviados ao webhook
 

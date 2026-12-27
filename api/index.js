@@ -130,7 +130,7 @@ try {
       if (!/^\d{10,15}$/.test(digits)) throw new Error('Telefone de destino inválido');
       const options = buttons === undefined
         ? OPTION_BUTTONS
-        : Array.isArray(buttons) ? buttons.slice(0, 3) : [];
+        : Array.isArray(buttons) ? buttons.slice(0, 4) : [];
       if (options.length < 2) throw new Error('Informe ao menos duas opções clicáveis');
 
       if (activeBridgeUrl) {

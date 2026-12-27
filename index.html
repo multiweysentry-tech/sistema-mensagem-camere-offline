@@ -1114,7 +1114,7 @@ mostrar('tabela');
 const TABS=[
  {k:"dash",t:"Dashboard",d:"Visão geral do fluxo: offline → notificação → análise/técnico → validação → resolvido."},
  {k:"offline",t:"Offline",d:"Cadastro de responsáveis e IDs de câmeras offline. Aqui o alerta é preparado antes do envio."},
- {k:"notificado",t:"Notificados",d:"Mensagem enviada. Aguardando o responsável escolher uma das três opções; também cobre casos em que a mensagem ainda não foi visualizada."},
+ {k:"notificado",t:"Notificados",d:"Mensagem enviada. Aguardando o responsável escolher uma das quatro opções; também cobre casos em que a mensagem ainda não foi visualizada."},
  {k:"analisando",t:"Em análise",d:"O responsável informou que está verificando. O bot respeita o intervalo de 24 horas entre mensagens."},
  {k:"aguardando",t:"Falar com técnico",d:"Fila de atendimento. A conversa acontece aqui e segue pelo WhatsApp quando o responsável seleciona “Falar com técnico”."},
  {k:"validacao",t:"Validar resolução",d:"O responsável informou que resolveu. Confirme se as câmeras voltaram antes de encerrar."},
@@ -1127,7 +1127,8 @@ const TABS=[
  {k:"painelnoc",t:"Painel NOC",d:"Painel NOC de câmeras offline (CSV)."},
  {k:"botconfig",t:"Config. Bots",d:"Configurar agendamentos, limites e modo de operação dos bots."},
  {k:"blocklist",t:"Bloqueio",d:"Gerenciar lista de bloqueio e consentimento de contatos."},
- {k:"users",t:"Usuários",d:"Contas, senhas, 2FA e permissões de acesso ao painel."}
+ {k:"users",t:"Usuários",d:"Contas, senhas, 2FA e permissões de acesso ao painel."},
+ {k:"security",t:"SECURITY",d:"Monitoramento de segurança 24h: detecção de acessos maliciosos e alertas exclusivos do desenvolvedor."}
 ];
 const H=3600000,now=()=>Date.now();
 const sendsInProgress=new Set();
@@ -1141,16 +1142,17 @@ window.__nocStorageEndpoint="/api/noc/arquivos";
 let currentUser=null,authRequired=false,authError="";
 let loginNeeds2fa=false,loginDraft={email:"",password:""};
 let usersList=[],usersNotice="",twofaSetup=null,auditEvents=[];
+let securityState=null,securityAlerts=[],securityNotice="";
 const isAdmin=()=>currentUser?.role==="admin";
-const isDeveloper=()=>Boolean(currentUser?.isDeveloper||String(currentUser?.email||"").trim().toLowerCase()==="admin@multiweysentry.com.br");
+const isDeveloper=()=>Boolean(currentUser&&currentUser.role==="admin"&&(currentUser.isDeveloper||String(currentUser.email||"").trim().toLowerCase()==="admin@multiweysentry.com.br"));
 const TAB_KEYS=TABS.map(t=>t.k);
 function allowedTabsFor(user){
- if(!user)return authRequired?[]:TAB_KEYS.filter(k=>k!=="users");
- const dev=Boolean(user.isDeveloper||String(user.email||"").trim().toLowerCase()==="admin@multiweysentry.com.br");
+ if(!user)return authRequired?[]:TAB_KEYS.filter(k=>k!=="users"&&k!=="security");
+ const dev=Boolean(user.role==="admin"&&(user.isDeveloper||String(user.email||"").trim().toLowerCase()==="admin@multiweysentry.com.br"));
  if(dev)return TAB_KEYS.slice();
  const admin=user.role==="admin";
  const restricted=Array.isArray(user.allowedTabs)?user.allowedTabs:null;
- return TAB_KEYS.filter(k=>(k!=="users"||admin)&&(restricted===null||restricted.includes(k)));
+ return TAB_KEYS.filter(k=>k!=="security"&&(k!=="users"||admin)&&(restricted===null||restricted.includes(k)));
 }
 const canSeeTab=(k,user=currentUser)=>allowedTabsFor(user).includes(k);
 let instances=[],currentInstance="default",diagData=null;
@@ -1213,11 +1215,11 @@ async function doLogin(){
 }
 async function doLogout(){
  try{await apiRequest("/api/auth/logout",{method:"POST"})}catch(e){}
- currentUser=null;authRequired=true;instances=[];loginNeeds2fa=false;loginDraft={email:"",password:""};usersList=[];usersNotice="";twofaSetup=null;draw();
+ currentUser=null;authRequired=true;instances=[];loginNeeds2fa=false;loginDraft={email:"",password:""};usersList=[];usersNotice="";twofaSetup=null;securityState=null;securityAlerts=[];securityNotice="";draw();
 }
 async function afterLogin(){
  if(currentUser?.mustChangePassword){draw();return}
- await Promise.allSettled([loadFromApi(),loadInstances(),loadConversations(),loadWaStatus(),loadDeliveries(),loadDiag(),loadTemplates()]);
+ await Promise.allSettled([loadFromApi(),loadInstances(),loadConversations(),loadWaStatus(),loadDeliveries(),loadDiag(),loadTemplates(),isDeveloper()?loadSecurity():Promise.resolve()]);
  draw();
 }
 async function loadFromApi(){
@@ -1493,7 +1495,7 @@ function preview(){
  const customBody=offlineTpl&&String(offlineTpl.corpo||"").trim()?renderOfflineTemplate(offlineTpl.corpo,g[r]?.[0]?.nome||r,l):"";
  const fallback=`Olá, ${esc(g[r]?.[0]?.nome||r)}.\nO Sentry identificou que estas câmeras estão offline:\n${esc(l)}\n\nComo prefere prosseguir? Toque em uma opção para atualizar o status.`;
  const body=customBody?esc(customBody):fallback;
- return `<div class="box"><h2>Prévia da mensagem ao cliente</h2><div class="phone"><div class="bub">${body}</div><div class="act" style="padding:8px 0 0"><span class="tag b">Estou verificando</span><span class="tag b">Preciso de suporte</span><span class="tag b">Já resolvi</span></div></div><p class="sub" style="padding:10px 0 0">Estas são as opções clicáveis que o cliente receberá no WhatsApp.${offlineTpl?` Mensagem definida pelo modelo <b>${esc(offlineTpl.id)}</b> na aba Modelos.`:" Cadastre o modelo cobranca_padrao na aba Modelos para personalizar esta mensagem."}</p></div>`
+ return `<div class="box"><h2>Prévia da mensagem ao cliente</h2><div class="phone"><div class="bub">${body}</div><div class="act" style="padding:8px 0 0"><span class="tag b">Estou verificando</span><span class="tag b">Preciso de suporte</span><span class="tag b">Já resolvi</span><span class="tag b">Não sou responsável</span></div></div><p class="sub" style="padding:10px 0 0">Estas são as opções clicáveis que o cliente receberá no WhatsApp.${offlineTpl?` Mensagem definida pelo modelo <b>${esc(offlineTpl.id)}</b> na aba Modelos.`:" Cadastre o modelo cobranca_padrao na aba Modelos para personalizar esta mensagem."}</p></div>`
 }
 function form(){const rs=[...new Set(cams.map(respNome))].map(n=>`<option value="${q(n)}">`).join("");
 return `<div class="box"><h2>Cadastrar câmeras offline</h2>
@@ -1604,7 +1606,7 @@ function usersView(){
   const locked=item.lockedUntil&&Date.parse(item.lockedUntil)>Date.now();
   const isDevAccount=Boolean(item.isDeveloper||String(item.email||"").trim().toLowerCase()==="admin@multiweysentry.com.br");
   const restricted=Array.isArray(item.allowedTabs)?new Set(item.allowedTabs):null;
-  const permBoxes=TABS.map(t=>{
+  const permBoxes=TABS.filter(t=>t.k!=="security").map(t=>{
    const adminOnly=t.k==="users"&&item.role!=="admin";
    const checked=!adminOnly&&(restricted===null||restricted.has(t.k));
    return `<label title="${adminOnly?"Disponível apenas para administradores":esc(t.d)}"><input type="checkbox" data-perm-user="${q(item.id)}" data-perm-tab="${q(t.k)}" ${checked?"checked":""} ${adminOnly?"disabled":""}> ${esc(t.t)}</label>`;
@@ -1909,6 +1911,7 @@ try{
       else{waState=s;if(tab==="whatsapp"||tab==="instances")draw()}
     });
     waSocket.on("wa:newMessage",async d=>{waError="";await loadConversations();if(waActiveJid===d.jid)await loadMessages(d.jid);if(tab!=="whatsapp")await loadFromApi()});
+    waSocket.on("security:alert",a=>{if(!isDeveloper()||!a)return;if(a.id&&!securityAlerts.some(x=>x.id===a.id))securityAlerts=[a,...securityAlerts];toast(`Alerta SECURITY: ${a.title||a.type||"acesso suspeito"}`,6000);loadSecurity()});
     waSocket.on("connect_error",()=>{});
   }
 }catch(e){console.warn("Socket.IO indisponivel:",e.message)}
@@ -1929,7 +1932,7 @@ function waView(){
    <li>Respostas recebidas atualizam automaticamente o status do grupo no fluxo.</li>
    <li>Fila de técnico e validação continuam no painel, com histórico no WhatsApp.</li>
    <li>Detalhamento completo em Relatórios.</li>
-   <li>As três opções do alerta continuam válidas: Estou verificando, Preciso de suporte e Já resolvi.</li>
+   <li>As quatro opções do alerta continuam válidas: Estou verificando, Preciso de suporte, Já resolvi e Não sou responsável.</li>
   </ul>
   ${waState.provider==="datafy"?"":`<p class="sub" style="padding:10px 0 0">Para ativar, configure <code>WHATSAPP_PROVIDER=datafy</code>, <code>DATAFY_WA_ACCESS_TOKEN</code> e <code>DATAFY_WA_WEBHOOK_SECRET</code> no servidor.</p>`}
  </div>`;
@@ -2278,6 +2281,68 @@ function montarPainelNOC(){
   } finally{ delete window.__nocRoot; }
   restaurarUltimoArquivoNOC(montagem);
 }
+function securityOpenCount(){return Number.isFinite(Number(securityState?.openAlerts))?Number(securityState.openAlerts):securityAlerts.filter(a=>!a.acked).length}
+function updateSecBadge(){const el=document.getElementById("sec-badge");if(!el)return;const n=securityOpenCount();el.textContent=String(n);el.style.display=n?"":"none"}
+async function loadSecurity(){
+ if(!isDeveloper())return;
+ try{
+  const [st,al]=await Promise.all([apiRequest("/api/security/status"),apiRequest("/api/security/alerts?limit=100")]);
+  securityState=st||null;securityAlerts=Array.isArray(al)?al:[];securityNotice="";
+ }catch(e){securityNotice=`Falha ao carregar segurança: ${e.message}`}
+ if(tab==="security")draw();else updateSecBadge();
+}
+async function runSecurityScan(){
+ if(!isDeveloper())return;
+ try{const r=await apiRequest("/api/security/scan",{method:"POST"});toast(r?.created?`Varredura concluída: ${r.created} novo(s) alerta(s)`:"Varredura concluída: nenhum novo alerta");await loadSecurity()}catch(e){toast(`Falha na varredura: ${e.message}`)}
+}
+async function ackSecurityAlert(id){
+ if(!isDeveloper()||!id)return;
+ try{await apiRequest(`/api/security/alerts/${encodeURIComponent(id)}/ack`,{method:"POST"});toast("Alerta marcado como lido");await loadSecurity()}catch(e){toast(`Falha ao marcar alerta: ${e.message}`)}
+}
+async function ackAllSecurityAlerts(){
+ if(!isDeveloper())return;
+ try{const r=await apiRequest("/api/security/alerts/ack-all",{method:"POST"});toast(`${Number(r?.acked)||0} alerta(s) marcado(s) como lido(s)`);await loadSecurity()}catch(e){toast(`Falha ao marcar alertas: ${e.message}`)}
+}
+function securityView(){
+ if(!isDeveloper())return `<div class="box"><h1>SECURITY</h1><p class="sub" style="padding:8px 0 0">Esta aba é exclusiva do desenvolvedor.</p></div>`;
+ const st=securityState||{};
+ const fmt=d=>{const t=Date.parse(d||"");return Number.isFinite(t)?new Date(t).toLocaleString("pt-BR"):"—"};
+ const sevClass=s=>({critical:"r",high:"a",medium:"b",low:""})[s]||"";
+ const sevLabel=s=>({critical:"Crítico",high:"Alto",medium:"Médio",low:"Baixo"})[s]||s||"—";
+ const alerts=securityAlerts.length?securityAlerts.map(a=>{
+  const open=!a.acked;
+  return `<div class="grp" style="--c:${a.severity==="critical"||a.severity==="high"?"var(--red)":"var(--amb)"}">
+   <div class="gh"><b>${esc(a.title||a.type||"Alerta")}</b><span class="act"><span class="tag ${sevClass(a.severity)}">${esc(sevLabel(a.severity))}</span>${open?`<span class="tag r">Aberto</span>`:`<span class="tag g">Lido</span>`}</span></div>
+   <p class="sub" style="padding:6px 0">${esc(a.message||"")}</p>
+   <p class="sub" style="padding:0 0 6px">IP: <b>${esc(a.ip||"—")}</b> · E-mail: ${esc(a.email||"—")} · ${esc(fmt(a.createdAt))}${a.path?` · <code>${esc((a.method||"")+" "+a.path)}</code>`:""}</p>
+   ${a.userAgent?`<p class="sub" style="padding:0 0 6px">Navegador: ${esc(String(a.userAgent).slice(0,120))}</p>`:""}
+   <div class="act">${open?`<button class="btn s" data-sec-ack="${q(a.id)}">Marcar como lido</button>`:`<span class="sim">Lido${a.ackedAt?` em ${esc(fmt(a.ackedAt))}`:""}</span>`}</div>
+  </div>`;
+ }).join(""):`<div class="empty">Nenhum alerta de segurança registrado.</div>`;
+ const threats=Array.isArray(st.threats)?st.threats.map(t=>`<div class="gh" style="margin-bottom:6px"><b>${esc(t.title||t.type)}</b><span class="tag ${sevClass(t.severity)}">${esc(sevLabel(t.severity))}</span></div><p class="sub" style="padding:0 0 8px">${esc(t.description||"")}</p>`).join(""):"";
+ const channels=st.channels||{};
+ return `<h1>SECURITY</h1><p class="lead">Bot de segurança 24h exclusivo do desenvolvedor. Monitora autenticação, webhooks, requisições e acessos maliciosos e avisa em tempo real quando algo suspeito acontece.</p>
+ ${securityNotice?`<div class="note">${esc(securityNotice)}</div>`:""}
+ <div class="kpis">
+  <div class="kpi"><b>${esc(st.mode==="serverless"?"Serverless":"Persistente")}</b><span>modo do bot</span></div>
+  <div class="kpi"><b>${Number(st.openAlerts)||0}</b><span>alertas abertos</span></div>
+  <div class="kpi"><b>${Number(st.criticalOpen)||0}</b><span>críticos abertos</span></div>
+  <div class="kpi"><b>${esc(fmt(st.lastScanAt))}</b><span>última varredura</span></div>
+ </div>
+ <div class="box" style="margin-bottom:16px">
+  <div class="gh"><b>Alertas de segurança</b><span class="act">${securityAlerts.some(a=>!a.acked)?`<button class="btn s" data-sec-all="1">Marcar todos como lidos</button>`:""}<button class="btn p" data-sec-scan="1">Executar varredura agora</button></span></div>
+  <p class="sub" style="padding:8px 0 12px">A varredura analisa os eventos de autenticação recentes e agrega falhas de login por IP. Novos alertas também chegam automaticamente em tempo real.</p>
+  ${alerts}
+ </div>
+ <div class="two">
+  <div class="box"><h2>Ameaças monitoradas</h2>${threats||`<div class="empty">Nenhuma ameaça cadastrada.</div>`}</div>
+  <div class="box"><h2>Canais de aviso</h2>
+   <p class="sub" style="padding:0 0 8px">Painel: ${channels.dashboard?"ativo":"inativo"} · Webhook: ${channels.webhook?"configurado":"não configurado"} · WhatsApp: ${channels.whatsapp?"configurado":"não configurado"}.</p>
+   <p class="sub" style="padding:0 0 8px">Configure <code>SECURITY_ALERT_WEBHOOK_URL</code> e <code>SECURITY_ALERT_WHATSAPP_TO</code> para receber avisos fora do painel.</p>
+   <p class="sub" style="padding:0">Intervalo do agendador: ${Math.round((Number(st.schedulerIntervalMs)||60000)/1000)}s · Total de alertas: ${Number(st.totalAlerts)||0}.</p>
+  </div>
+ </div>`;
+}
 function view(){
  if(authRequired)return loginView();
  if(currentUser?.mustChangePassword)return firstAccessView();
@@ -2285,6 +2350,7 @@ function view(){
  if(tab==="diag")return diagView();
   if(tab==="painelnoc")return painelnocView();
  if(tab==="users")return usersView();
+ if(tab==="security")return securityView();
  const T=TABS.find(x=>x.k===tab),g=groups(tab),ks=Object.keys(g);
  if(tab==="whatsapp")return waView();
  if(tab==="templates")return tplView();
@@ -2337,8 +2403,13 @@ function draw(){
   document.querySelector("main")?.classList.remove("noc-full");
   return;
  }
- const ICONS={dash:"bi-grid-1x2-fill",offline:"bi-exclamation-triangle-fill",notificado:"bi-bell-fill",analisando:"bi-search",aguardando:"bi-tools",validacao:"bi-check2-square",resolvido:"bi-check-circle-fill",whatsapp:"bi-whatsapp",instances:"bi-phone-fill",diag:"bi-activity",templates:"bi-file-earmark-text",reports:"bi-bar-chart-fill",painelnoc:"bi-display",botconfig:"bi-gear-fill",blocklist:"bi-slash-circle",users:"bi-people-fill"};
- $("#nav").innerHTML=visibleTabs.map(t=>`<button data-k="${t.k}" class="${t.k===tab?"on":""}"><span class="nav-label"><i class="bi ${ICONS[t.k]||'bi-circle'}"></i> ${t.t}</span>${(t.k==="dash"||t.k==="painelnoc"||t.k==="users")?"":`<span class="n">${new Set(cams.filter(c=>c.status===t.k).map(c=>c.resp)).size}</span>`}</button>`).join("");
+ const ICONS={dash:"bi-grid-1x2-fill",offline:"bi-exclamation-triangle-fill",notificado:"bi-bell-fill",analisando:"bi-search",aguardando:"bi-tools",validacao:"bi-check2-square",resolvido:"bi-check-circle-fill",whatsapp:"bi-whatsapp",instances:"bi-phone-fill",diag:"bi-activity",templates:"bi-file-earmark-text",reports:"bi-bar-chart-fill",painelnoc:"bi-display",botconfig:"bi-gear-fill",blocklist:"bi-slash-circle",users:"bi-people-fill",security:"bi-shield-lock-fill"};
+ const navBadge=t=>{
+  if(t.k==="security"){const n=securityOpenCount();return `<span class="n" id="sec-badge"${n?"":' style="display:none"'}>${n}</span>`}
+  if(t.k==="dash"||t.k==="painelnoc"||t.k==="users")return "";
+  return `<span class="n">${new Set(cams.filter(c=>c.status===t.k).map(c=>c.resp)).size}</span>`;
+ };
+ $("#nav").innerHTML=visibleTabs.map(t=>`<button data-k="${t.k}" class="${t.k===tab?"on":""}"><span class="nav-label"><i class="bi ${ICONS[t.k]||'bi-circle'}"></i> ${t.t}</span>${navBadge(t)}</button>`).join("");
  const keep=document.activeElement&&document.activeElement.id,val=keep&&document.activeElement.value;
  const storageNotice=storageMode==="memory"?'<div class="note">Armazenamento temporário em memória: configure o Postgres remoto para evitar perda de dados.</div>':"";
  $("#logout").style.display=currentUser?"block":"none";
@@ -2347,7 +2418,7 @@ function draw(){
   if(tab==="painelnoc")montarPainelNOC();
  if(keep&&$("#"+CSS.escape(keep))){const e=$("#"+CSS.escape(keep));if(val!==undefined)e.value=val}
 }
-function go(k){if(!canSeeTab(k)){toast("Você não tem acesso a esta função");return}tab=k;history.replaceState(null,"","#"+k);draw();if(k==="offline"){loadTemplates()}if(k==="instances"){loadInstances()}if(k==="diag"){loadDiag()}if(k==="whatsapp"){loadConversations();loadWaStatus()}if(k==="templates")loadTemplates();if(k==="reports")loadReports();if(k==="botconfig")loadBotCfg();if(k==="blocklist")loadBlockData();if(k==="users")loadUsers()}
+function go(k){if(!canSeeTab(k)){toast("Você não tem acesso a esta função");return}tab=k;history.replaceState(null,"","#"+k);draw();if(k==="offline"){loadTemplates()}if(k==="instances"){loadInstances()}if(k==="diag"){loadDiag()}if(k==="whatsapp"){loadConversations();loadWaStatus()}if(k==="templates")loadTemplates();if(k==="reports")loadReports();if(k==="botconfig")loadBotCfg();if(k==="blocklist")loadBlockData();if(k==="users")loadUsers();if(k==="security")loadSecurity()}
 function applyHash(){
  const initial=(location.hash||"").replace("#","");
  if(TABS.some(t=>t.k===initial)&&canSeeTab(initial)){tab=initial;draw();return}
@@ -2379,6 +2450,9 @@ window.addEventListener("noc:baixa",async e=>{
  }catch(err){toast(`Falha ao dar baixa: ${err.message}`)}
 });
 document.addEventListener("click",async e=>{
+const secAck=e.target.closest("[data-sec-ack]");if(secAck)return ackSecurityAlert(secAck.dataset.secAck);
+const secAll=e.target.closest("[data-sec-all]");if(secAll)return ackAllSecurityAlerts();
+const secScan=e.target.closest("[data-sec-scan]");if(secScan)return runSecurityScan();
 const conversation=e.target.closest("[data-open-jid]");if(conversation)return loadMessages(conversation.dataset.openJid);
 const consentBtn=e.target.closest("[data-consent-phone]");if(consentBtn)return setContactConsent(consentBtn.dataset.consentPhone,consentBtn.dataset.consentOpt==="1");
 const unblockBtn=e.target.closest("[data-unblock-phone]");if(unblockBtn)return unblockPhone(unblockBtn.dataset.unblockPhone);
@@ -2411,6 +2485,7 @@ $("#logout").onclick=doLogout;
 setInterval(()=>{if(tab==="analisando")draw()},60000);
 setInterval(()=>{if(tab==="whatsapp"&&(waState.status==="qr"||waState.status==="connecting"))loadWaStatus()},3000);
 setInterval(()=>{if(tab==="offline"){loadWaStatus();loadDeliveries()}},7000);
+setInterval(()=>{if(isDeveloper()&&!authRequired&&!currentUser?.mustChangePassword)loadSecurity()},15000);
 const initial=(location.hash||"").replace("#","");
 if(TABS.some(t=>t.k===initial))tab=initial;
 draw();

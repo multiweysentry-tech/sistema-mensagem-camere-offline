@@ -28,11 +28,13 @@ export function textFromMessage(message = {}) {
     message;
   const response = content.interactiveResponseMessage;
   if (response) {
+    if (response.singleSelectReply?.selectedRowId) return String(response.singleSelectReply.selectedRowId);
     const params = response.nativeFlowResponseMessage?.paramsJson;
     if (params) {
       try {
         const parsed = JSON.parse(params);
-        if (parsed?.id) return String(parsed.id);
+        const legacyIds = { op_1: '1', op_2: '2', op_3: '3', op_4: '4' };
+        if (parsed?.id) return legacyIds[parsed.id] || String(parsed.id);
         if (parsed?.display_text) return String(parsed.display_text);
       } catch { /* formato desconhecido: cai para o texto simples */ }
     }
@@ -44,6 +46,7 @@ export function textFromMessage(message = {}) {
     content.buttonsResponseMessage?.selectedButtonId ||
     content.templateButtonReplyMessage?.selectedDisplayText ||
     content.templateButtonReplyMessage?.selectedId ||
+    content.listResponseMessage?.singleSelectReply?.selectedRowId ||
     content.listResponseMessage?.title ||
     content.imageMessage?.caption ||
     content.videoMessage?.caption ||
@@ -51,7 +54,7 @@ export function textFromMessage(message = {}) {
 }
 
 function createInteractiveMessage(texto, opcoes, rodape) {
-  const itens = (Array.isArray(opcoes) ? opcoes : []).slice(0, 3).map((opcao, index) => ({
+  const itens = (Array.isArray(opcoes) ? opcoes : []).slice(0, 4).map((opcao, index) => ({
     id: String(opcao?.id || `op_${index + 1}`),
     text: String(opcao?.text || '').trim().slice(0, 20)
   })).filter(opcao => opcao.text);

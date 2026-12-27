@@ -744,7 +744,46 @@ test('incoming WhatsApp choices update only matching cameras and parse common re
   assert.equal(wa.sent.length, 1);
   assert.equal(parseReply('Preciso falar com técnico').status, 'Suporte');
   assert.equal(parseReply('PARAR').intent, 'opt_out');
+  assert.equal(parseReply('4').intent, 'not_responsible');
+  assert.equal(parseReply('Não sou responsável').intent, 'not_responsible');
+  assert.equal(parseReply('Número errado').intent, 'not_responsible');
+  assert.equal(parseReply('não é comigo').intent, 'not_responsible');
+  assert.match(parseReply('menu').reply, /4 para nao sou responsavel/);
   assert.equal(localHour(new Date('2026-11-16T13:00:00.000Z')), 9);
+});
+
+test('resposta "não sou responsável" descadastra o contato, devolve câmeras para Pendente e registra log', async t => {
+  const { db, wa, bots } = await startServer(t, [
+    { ...camera, id: 'CAM-9001', status: 'Aguardando resposta', observacoes: 'Aviso enviado' },
+    { ...camera, id: 'CAM-9002', status: 'Resolvido' }
+  ]);
+  await db.setConsent(camera.responsavel_telefone, true);
+  await wa.connect();
+
+  await bots.onIncomingMessage(`${camera.responsavel_telefone}@s.whatsapp.net`, '4');
+
+  assert.equal(await db.isBlocked(camera.responsavel_telefone), true);
+  assert.equal(await db.hasConsent(camera.responsavel_telefone), false);
+  const cameras = await db.getCameras();
+  const ativa = cameras.find(item => item.id === 'CAM-9001');
+  const resolvida = cameras.find(item => item.id === 'CAM-9002');
+  assert.equal(ativa.status, 'Pendente');
+  assert.match(ativa.observacoes, /Aviso enviado/);
+  assert.match(ativa.observacoes, /Responsável informou que não é responsável/);
+  assert.equal(resolvida.status, 'Resolvido');
+  assert.equal(db.logs[0].acao, 'RESPOSTA_RECEBIDA');
+  assert.equal(db.logs[0].status_novo, 'Pendente');
+  assert.equal(db.logs[0].status_anterior, 'Aguardando resposta');
+  assert.equal(db.logs[0].camera_id, 'CAM-9001');
+  assert.equal(db.logs[0].detalhe, '4');
+  assert.equal(wa.sent.length, 1);
+  assert.equal(wa.sent[0].to, camera.responsavel_telefone);
+  assert.match(wa.sent[0].text, /descadastrado/);
+
+  // Depois do bloqueio, novas respostas não reativam o fluxo.
+  await bots.onIncomingMessage(`${camera.responsavel_telefone}@s.whatsapp.net`, '1');
+  assert.equal((await db.getCameras()).find(item => item.id === 'CAM-9001').status, 'Pendente');
+  assert.equal(wa.sent.length, 1);
 });
 
 test('incoming WhatsApp reply uses the registered phone when the JID drops the 9th digit', async t => {
@@ -913,7 +952,8 @@ test('notificação gera opções clicáveis para o cliente e interpreta a respo
   const message = createInteractiveMessage('Como prefere prosseguir?', [
     { id: '1', text: 'Estou verificando' },
     { id: '2', text: 'Preciso de suporte' },
-    { id: '3', text: 'Já resolvi' }
+    { id: '3', text: 'Já resolvi' },
+    { id: '4', text: 'Não sou responsável' }
   ]);
   const generated = generateWAMessageFromContent(
     '123456789@s.whatsapp.net',
@@ -929,7 +969,8 @@ test('notificação gera opções clicáveis para o cliente e interpreta a respo
   assert.deepEqual(buttons, [
     { display_text: 'Estou verificando', id: '1' },
     { display_text: 'Preciso de suporte', id: '2' },
-    { display_text: 'Já resolvi', id: '3' }
+    { display_text: 'Já resolvi', id: '3' },
+    { display_text: 'Não sou responsável', id: '4' }
   ]);
 
   const reply = textFromMessage({
@@ -938,6 +979,29 @@ test('notificação gera opções clicáveis para o cliente e interpreta a respo
     }
   });
   assert.equal(parseReply(reply).intent, 'support');
+
+  const selectedRow = textFromMessage({
+    interactiveResponseMessage: {
+      singleSelectReply: { selectedRowId: '4' }
+    }
+  });
+  assert.equal(selectedRow, '4');
+  assert.equal(parseReply(selectedRow).intent, 'not_responsible');
+
+  const legacyOp4 = textFromMessage({
+    interactiveResponseMessage: {
+      nativeFlowResponseMessage: { paramsJson: JSON.stringify({ id: 'op_4', display_text: 'Não sou responsável' }) }
+    }
+  });
+  assert.equal(legacyOp4, '4');
+
+  const listReply = textFromMessage({
+    listResponseMessage: {
+      title: 'Não sou responsável',
+      singleSelectReply: { selectedRowId: '4' }
+    }
+  });
+  assert.equal(listReply, '4');
 });
 
 test('envio interativo só confirma após ACK de entrega, não apenas ACK do servidor', async () => {

@@ -20,6 +20,7 @@ const state = {
   users: new Map(),
   userSessions: new Map(),
   authEvents: [],
+  securityAlerts: [],
   instances: new Map(),
   jobs: new Map(),
   nocFiles: new Map()
@@ -502,6 +503,74 @@ async function listAuthEvents(tenantId = 'default', limit = 100) {
     }));
 }
 
+// ---- Alertas do bot SECURITY ----
+function cloneSecurityAlert(row) {
+  return { ...row, metadata: row.metadata && typeof row.metadata === 'object' ? { ...row.metadata } : {} };
+}
+async function addSecurityAlert(alert = {}, tenantId = 'default') {
+  const t = tenant(alert.tenantId || tenantId);
+  const existing = state.securityAlerts.find(row => row.id === alert.id);
+  if (existing) return cloneSecurityAlert(existing);
+  const row = {
+    id: alert.id,
+    tenantId: t,
+    fingerprint: alert.fingerprint || '',
+    type: alert.type,
+    severity: alert.severity || 'medium',
+    title: alert.title || '',
+    message: alert.message || '',
+    ip: alert.ip || '',
+    email: alert.email || '',
+    userId: alert.userId || '',
+    path: alert.path || '',
+    method: alert.method || '',
+    userAgent: alert.userAgent || '',
+    metadata: alert.metadata && typeof alert.metadata === 'object' && !Array.isArray(alert.metadata)
+      ? { ...alert.metadata }
+      : {},
+    acked: Boolean(alert.acked),
+    ackedAt: alert.ackedAt || null,
+    ackedBy: alert.ackedBy || null,
+    createdAt: alert.createdAt || new Date().toISOString()
+  };
+  state.securityAlerts.push(row);
+  if (state.securityAlerts.length > 1000) state.securityAlerts.splice(0, state.securityAlerts.length - 1000);
+  return cloneSecurityAlert(row);
+}
+async function listSecurityAlerts(tenantId = 'default', options = {}) {
+  const t = tenant(tenantId);
+  const limit = Math.max(1, Math.min(Number(options.limit) || 100, 500));
+  return state.securityAlerts
+    .filter(row => row.tenantId === t)
+    .filter(row => options.status === 'open' ? !row.acked : options.status === 'acked' ? row.acked : true)
+    .slice()
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || String(b.id).localeCompare(String(a.id)))
+    .slice(0, limit)
+    .map(cloneSecurityAlert);
+}
+async function ackSecurityAlert(id, userId = '', tenantId = 'default') {
+  const t = tenant(tenantId);
+  const row = state.securityAlerts.find(item => item.id === String(id || '') && item.tenantId === t);
+  if (!row) return null;
+  row.acked = true;
+  row.ackedAt = new Date().toISOString();
+  row.ackedBy = String(userId || '') || null;
+  return cloneSecurityAlert(row);
+}
+async function ackAllSecurityAlerts(userId = '', tenantId = 'default') {
+  const t = tenant(tenantId);
+  const now = new Date().toISOString();
+  let count = 0;
+  for (const row of state.securityAlerts) {
+    if (row.tenantId !== t || row.acked) continue;
+    row.acked = true;
+    row.ackedAt = now;
+    row.ackedBy = String(userId || '') || null;
+    count += 1;
+  }
+  return count;
+}
+
 // ---- Instancias WhatsApp ----
 async function listInstances() {
   return [...state.instances.values()].map(row => ({ ...row }));
@@ -735,6 +804,10 @@ module.exports = {
   deleteUserSessions,
   addAuthEvent,
   listAuthEvents,
+  addSecurityAlert,
+  listSecurityAlerts,
+  ackSecurityAlert,
+  ackAllSecurityAlerts,
   listInstances,
   upsertInstance,
   deleteInstance,

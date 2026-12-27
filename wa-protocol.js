@@ -12,11 +12,13 @@ const deliveryWaiters = new Map();
 function interactiveReplyText(message = {}) {
   const response = message.interactiveResponseMessage;
   if (!response) return '';
+  const selectedRowId = response.singleSelectReply?.selectedRowId;
+  if (selectedRowId) return String(selectedRowId);
   const params = response.nativeFlowResponseMessage?.paramsJson;
   if (params) {
     try {
       const parsed = JSON.parse(params);
-      const legacyIds = { op_1: '1', op_2: '2', op_3: '3' };
+      const legacyIds = { op_1: '1', op_2: '2', op_3: '3', op_4: '4' };
       if (parsed?.id) return legacyIds[parsed.id] || String(parsed.id);
       if (parsed?.display_text) return String(parsed.display_text);
     } catch (error) {
@@ -37,6 +39,7 @@ function textFromMessage(message = {}) {
     content.buttonsResponseMessage?.selectedButtonId ||
     content.templateButtonReplyMessage?.selectedDisplayText ||
     content.templateButtonReplyMessage?.selectedId ||
+    content.listResponseMessage?.singleSelectReply?.selectedRowId ||
     content.listResponseMessage?.title ||
     content.interactiveResponseMessage?.body?.text ||
     content.imageMessage?.caption ||
@@ -127,7 +130,7 @@ function findExistingNumber(results) {
 }
 
 function createInteractiveMessage(text, buttons, footer) {
-  const items = (Array.isArray(buttons) ? buttons : []).slice(0, 3).map((button, index) => ({
+  const items = (Array.isArray(buttons) ? buttons : []).slice(0, 4).map((button, index) => ({
     id: String(button?.id || `op_${index + 1}`),
     text: String(button?.text || '').trim().slice(0, 20)
   })).filter(button => button.text);

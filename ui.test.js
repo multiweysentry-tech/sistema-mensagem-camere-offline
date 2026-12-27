@@ -141,6 +141,39 @@ test('desenvolvedor define quais funções cada usuário vê no sistema', () => 
   assert.match(html, /permissions_updated:"Funções atualizadas"/);
 });
 
+test('mensagem ao responsável oferece a quarta opção "Não sou responsável"', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /Aguardando o responsável escolher uma das quatro opções/);
+  assert.match(html, /<span class="tag b">Já resolvi<\/span><span class="tag b">Não sou responsável<\/span>/);
+  assert.match(html, /As quatro opções do alerta continuam válidas: Estou verificando, Preciso de suporte, Já resolvi e Não sou responsável\./);
+});
+
+test('aba SECURITY é exclusiva do desenvolvedor e monitora alertas em tempo real', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /\{k:"security",t:"SECURITY",d:"Monitoramento de segurança 24h/);
+  assert.match(html, /const isDeveloper=\(\)=>Boolean\(currentUser&&currentUser\.role==="admin"&&\(currentUser\.isDeveloper\|\|String\(currentUser\.email\|\|""\)\.trim\(\)\.toLowerCase\(\)==="admin@multiweysentry\.com\.br"\)\)/);
+  assert.match(html, /if\(dev\)return TAB_KEYS\.slice\(\);/);
+  assert.match(html, /TAB_KEYS\.filter\(k=>k!=="security"&&\(k!=="users"\|\|admin\)/);
+  assert.match(html, /TABS\.filter\(t=>t\.k!=="security"\)\.map\(t=>\{/);
+  assert.match(html, /function securityView\(\)/);
+  assert.match(html, /if\(tab==="security"\)return securityView\(\);/);
+  assert.match(html, /function loadSecurity\(\)/);
+  assert.match(html, /function runSecurityScan\(\)/);
+  assert.match(html, /function ackSecurityAlert\(id\)/);
+  assert.match(html, /function ackAllSecurityAlerts\(\)/);
+  assert.match(html, /apiRequest\("\/api\/security\/status"\)/);
+  assert.match(html, /apiRequest\("\/api\/security\/alerts\?limit=100"\)/);
+  assert.match(html, /apiRequest\("\/api\/security\/scan",\{method:"POST"\}\)/);
+  assert.match(html, /apiRequest\(`\/api\/security\/alerts\/\$\{encodeURIComponent\(id\)\}\/ack`,\{method:"POST"\}\)/);
+  assert.match(html, /apiRequest\("\/api\/security\/alerts\/ack-all",\{method:"POST"\}\)/);
+  assert.match(html, /waSocket\.on\("security:alert",/);
+  assert.match(html, /data-sec-ack="\$\{q\(a\.id\)\}"/);
+  assert.match(html, /data-sec-all="1"/);
+  assert.match(html, /data-sec-scan="1"/);
+  assert.match(html, /security:\"bi-shield-lock-fill\"/);
+  assert.match(html, /setInterval\(\(\)=>\{if\(isDeveloper\(\)&&!authRequired&&!currentUser\?\.mustChangePassword\)loadSecurity\(\)\},15000\)/);
+});
+
 test('painel não afirma que mensagens sem WhatsApp configurado serão enfileiradas', () => {
   const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
 

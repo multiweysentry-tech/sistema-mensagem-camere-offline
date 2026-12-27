@@ -17,7 +17,8 @@ pool.on('error', error => log('error', 'db.idle_error', { error }));
 
 const DATA_TABLES = [
   'cameras', 'log', 'conversations', 'messages', 'message_delivery', 'consent',
-  'blocklist', 'message_templates', 'bot_config', 'app_migrations', 'noc_arquivos'
+  'blocklist', 'message_templates', 'bot_config', 'app_migrations', 'noc_arquivos',
+  'security_alerts'
 ];
 
 function tenant(value) {
@@ -132,6 +133,14 @@ async function init() {
       email TEXT, user_id TEXT, event TEXT NOT NULL, ip TEXT, user_agent TEXT,
       success INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS security_alerts (
+      id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 'default',
+      fingerprint TEXT, type TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'medium',
+      title TEXT, message TEXT, ip TEXT, email TEXT, user_id TEXT, path TEXT,
+      method TEXT, user_agent TEXT, metadata TEXT NOT NULL DEFAULT '{}',
+      acked INTEGER NOT NULL DEFAULT 0, acked_at TEXT, acked_by TEXT,
+      created_at TEXT NOT NULL
+    );
   `);
 
   for (const table of DATA_TABLES) {
@@ -166,6 +175,7 @@ async function init() {
   await pool.query('CREATE INDEX IF NOT EXISTS idx_jobs_pending ON jobs(status, run_at)');
   await pool.query('CREATE INDEX IF NOT EXISTS idx_noc_arquivos_tenant_data ON noc_arquivos(tenant_id, created_at DESC)');
   await pool.query('CREATE INDEX IF NOT EXISTS idx_auth_events_tenant_time ON auth_events(tenant_id, created_at DESC)');
+  await pool.query('CREATE INDEX IF NOT EXISTS idx_security_alerts_tenant_time ON security_alerts(tenant_id, created_at DESC)');
 
   const tpl = await pool.query("SELECT id,corpo FROM message_templates WHERE id='cobranca_padrao' AND tenant_id='default'");
   if (tpl.rows.length === 0) {
@@ -691,6 +701,92 @@ async function listAuthEvents(tenantId = 'default', limit = 100) {
   }));
 }
 
+// ---- Alertas do bot SECURITY ----
+function mapSecurityAlert(row) {
+  let metadata = {};
+  try { metadata = row.metadata ? JSON.parse(row.metadata) : {}; } catch { metadata = {}; }
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) metadata = {};
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    fingerprint: row.fingerprint || '',
+    type: row.type,
+    severity: row.severity || 'medium',
+    title: row.title || '',
+    message: row.message || '',
+    ip: row.ip || '',
+    email: row.email || '',
+    userId: row.user_id || '',
+    path: row.path || '',
+    method: row.method || '',
+    userAgent: row.user_agent || '',
+    metadata,
+    acked: Number(row.acked) === 1,
+    ackedAt: row.acked_at || null,
+    ackedBy: row.acked_by || null,
+    createdAt: row.created_at
+  };
+}
+async function addSecurityAlert(alert = {}, tenantId = 'default') {
+  const t = tenant(alert.tenantId || tenantId);
+  const metadata = alert.metadata && typeof alert.metadata === 'object' && !Array.isArray(alert.metadata)
+    ? JSON.stringify(alert.metadata)
+    : '{}';
+  const createdAt = alert.createdAt || new Date().toISOString();
+  await pool.query(
+    `INSERT INTO security_alerts
+      (id,tenant_id,fingerprint,type,severity,title,message,ip,email,user_id,path,method,user_agent,metadata,acked,acked_at,acked_by,created_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+     ON CONFLICT (id) DO NOTHING`,
+    [
+      alert.id, t, alert.fingerprint || '', alert.type, alert.severity || 'medium',
+      alert.title || '', alert.message || '', alert.ip || '', alert.email || '',
+      alert.userId || '', alert.path || '', alert.method || '', alert.userAgent || '',
+      metadata, alert.acked ? 1 : 0, alert.ackedAt || null, alert.ackedBy || null, createdAt
+    ]
+  );
+  return {
+    ...alert,
+    tenantId: t,
+    severity: alert.severity || 'medium',
+    metadata: alert.metadata && typeof alert.metadata === 'object' ? alert.metadata : {},
+    acked: Boolean(alert.acked),
+    ackedAt: alert.ackedAt || null,
+    ackedBy: alert.ackedBy || null,
+    createdAt
+  };
+}
+async function listSecurityAlerts(tenantId = 'default', options = {}) {
+  const t = tenant(tenantId);
+  const limit = Math.max(1, Math.min(Number(options.limit) || 100, 500));
+  const params = [t];
+  let where = 'tenant_id=$1';
+  if (options.status === 'open') where += ' AND acked=0';
+  else if (options.status === 'acked') where += ' AND acked=1';
+  params.push(limit);
+  const r = await pool.query(
+    `SELECT * FROM security_alerts WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT $${params.length}`,
+    params
+  );
+  return r.rows.map(mapSecurityAlert);
+}
+async function ackSecurityAlert(id, userId = '', tenantId = 'default') {
+  const r = await pool.query(
+    `UPDATE security_alerts SET acked=1, acked_at=$1, acked_by=$2
+      WHERE id=$3 AND tenant_id=$4 RETURNING *`,
+    [new Date().toISOString(), String(userId || ''), String(id || ''), tenant(tenantId)]
+  );
+  return r.rows[0] ? mapSecurityAlert(r.rows[0]) : null;
+}
+async function ackAllSecurityAlerts(userId = '', tenantId = 'default') {
+  const r = await pool.query(
+    `UPDATE security_alerts SET acked=1, acked_at=$1, acked_by=$2
+      WHERE tenant_id=$3 AND acked=0`,
+    [new Date().toISOString(), String(userId || ''), tenant(tenantId)]
+  );
+  return r.rowCount || 0;
+}
+
 // ---- Instancias WhatsApp ----
 async function listInstances() {
   const r = await pool.query('SELECT * FROM whatsapp_instances ORDER BY tenant_id,instance_id');
@@ -877,6 +973,7 @@ module.exports = {
   listUsers, createUser, getUserById, getUserByEmail, updateUser, deleteUser,
   createSessionToken, getSessionByToken, deleteSessionToken, deleteUserSessions,
   addAuthEvent, listAuthEvents,
+  addSecurityAlert, listSecurityAlerts, ackSecurityAlert, ackAllSecurityAlerts,
   listInstances, upsertInstance, deleteInstance,
   createJob, claimJobs, finishJob, failJob, listJobs
 };

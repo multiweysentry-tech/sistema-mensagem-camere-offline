@@ -208,6 +208,29 @@ function createAuth({ db } = {}) {
   if (!db) throw new Error('createAuth exige um banco com as funcoes de usuario');
 
   const publicPaths = new Set(['/api/auth/login', '/api/health']);
+  let securityHook = null;
+
+  function setSecurityHook(hook) {
+    securityHook = typeof hook === 'function' ? hook : null;
+  }
+
+  function notifySecurity(event, fields = {}, req = null) {
+    if (!securityHook) return;
+    try {
+      const requestPath = String(req?.originalUrl || req?.url || fields.path || '').split('?')[0];
+      const result = securityHook(event, {
+        ...fields,
+        ip: fields.ip || String(req?.ip || ''),
+        method: fields.method || req?.method || '',
+        path: fields.path || requestPath,
+        userAgent: fields.userAgent || String(req?.headers?.['user-agent'] || ''),
+        tenantId: fields.tenantId || req?.tenantId || 'default'
+      });
+      if (result && typeof result.catch === 'function') result.catch(() => {});
+    } catch (error) {
+      log('warn', 'auth.security_hook_failed', { error: error?.message || String(error) });
+    }
+  }
 
   const loginLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -215,10 +238,17 @@ function createAuth({ db } = {}) {
     standardHeaders: 'draft-8',
     legacyHeaders: false,
     skipSuccessfulRequests: true,
-    handler: (req, res) => res.status(429).json({
-      codigo: 'RATE_LIMITED',
-      erro: 'Muitas tentativas de login. Aguarde alguns minutos e tente novamente.'
-    })
+    handler: (req, res) => {
+      notifySecurity('rate_limited', {
+        ip: String(req.ip || ''),
+        method: req.method,
+        path: String(req.originalUrl || req.url || '').split('?')[0]
+      }, req);
+      return res.status(429).json({
+        codigo: 'RATE_LIMITED',
+        erro: 'Muitas tentativas de login. Aguarde alguns minutos e tente novamente.'
+      });
+    }
   });
 
   async function resolveUser(token) {
@@ -284,24 +314,44 @@ function createAuth({ db } = {}) {
     return isAdmin(req) && isDeveloperEmail(req.user?.email);
   }
 
-  function forbid(res) {
+  function forbid(res, req = null) {
+    if (req) {
+      notifySecurity('access_denied', {
+        ip: String(req.ip || ''),
+        method: req.method,
+        path: String(req.originalUrl || req.url || '').split('?')[0],
+        email: req.user?.email || '',
+        userId: req.user?.id || '',
+        metadata: { role: req.user?.role || '' }
+      }, req);
+    }
     return res.status(403).json({ codigo: 'FORBIDDEN', erro: 'Somente administradores' });
   }
 
   // Auditoria de eventos de autenticacao. Bancos mockados em testes podem nao
   // implementar addAuthEvent/listAuthEvents; nesse caso a auditoria e ignorada
-  // sem interromper o fluxo de login.
+  // sem interromper o fluxo de login. O hook do bot SECURITY recebe o evento
+  // mesmo quando o banco nao persiste a trilha.
   async function recordAudit(req, event, fields = {}) {
+    const tenantId = fields.tenantId || req?.tenantId || 'default';
+    const auditFields = {
+      ...fields,
+      tenantId,
+      email: fields.email || req?.user?.email || '',
+      userId: fields.userId || req?.user?.id || '',
+      ip: fields.ip || String(req?.ip || '').slice(0, 100),
+      userAgent: fields.userAgent || String(req?.headers?.['user-agent'] || '').slice(0, 500)
+    };
+    notifySecurity(event, auditFields, req);
     try {
       if (typeof db.addAuthEvent !== 'function') return;
-      const tenantId = fields.tenantId || req?.tenantId || 'default';
       await db.addAuthEvent({
         tenantId,
-        email: fields.email || req?.user?.email || '',
-        userId: fields.userId || req?.user?.id || '',
+        email: auditFields.email,
+        userId: auditFields.userId,
         event,
-        ip: String(req?.ip || '').slice(0, 100),
-        userAgent: String(req?.headers?.['user-agent'] || '').slice(0, 500),
+        ip: auditFields.ip,
+        userAgent: auditFields.userAgent,
         success: fields.success === true
       }, tenantId);
     } catch (error) {
@@ -313,8 +363,17 @@ function createAuth({ db } = {}) {
     try {
       const requestPath = String(req.originalUrl || req.path || '').split('?')[0];
       if (publicPaths.has(requestPath)) return next();
-      const user = await resolveUser(extractToken(req));
+      const token = extractToken(req);
+      const user = await resolveUser(token);
       if (!user) {
+        if (token) {
+          notifySecurity('invalid_session', {
+            ip: String(req.ip || ''),
+            method: req.method,
+            path: requestPath,
+            userAgent: String(req.headers?.['user-agent'] || '')
+          }, req);
+        }
         return res.status(401).json({ codigo: 'UNAUTHORIZED', erro: 'Sessao invalida ou expirada' });
       }
       const mustChangePassword = isMustChangePassword(user);
@@ -392,6 +451,7 @@ function createAuth({ db } = {}) {
           });
         }
 
+        const previousFailures = Number(user.failed_attempts) || 0;
         const passwordOk = await verifyPassword(password, user.password_hash);
         if (!passwordOk) {
           const attempts = (Number(user.failed_attempts) || 0) + 1;
@@ -449,6 +509,11 @@ function createAuth({ db } = {}) {
         await recordAudit(req, 'login_success', {
           email, userId: user.id, tenantId: userTenant(user), success: true
         });
+        if (previousFailures > 0) {
+          await recordAudit(req, 'login_after_failures', {
+            email, userId: user.id, tenantId: userTenant(user), success: true, failures: previousFailures
+          });
+        }
         return res.json({
           ok: true,
           user: publicUser({ ...user, ...updates })
@@ -573,7 +638,7 @@ function createAuth({ db } = {}) {
 
     // ---- Gestao de usuarios (somente admin, restrita ao proprio tenant) ----
     app.post('/api/auth/register', async (req, res) => {
-      if (!isAdmin(req)) return forbid(res);
+      if (!isAdmin(req)) return forbid(res, req);
       try {
         const email = String(req.body?.email || '').trim().toLowerCase();
         const name = String(req.body?.name || '').trim().slice(0, 120);
@@ -614,7 +679,7 @@ function createAuth({ db } = {}) {
     });
 
     app.get('/api/auth/users', async (req, res) => {
-      if (!isAdmin(req)) return forbid(res);
+      if (!isAdmin(req)) return forbid(res, req);
       try {
         const all = await db.listUsers();
         const tenantId = String(req.tenantId || 'default');
@@ -625,7 +690,7 @@ function createAuth({ db } = {}) {
     });
 
     app.patch('/api/auth/users/:id', async (req, res) => {
-      if (!isAdmin(req)) return forbid(res);
+      if (!isAdmin(req)) return forbid(res, req);
       try {
         const user = await db.getUserById(req.params.id);
         if (!user || userTenant(user) !== String(req.tenantId || 'default')) {
@@ -658,7 +723,7 @@ function createAuth({ db } = {}) {
 
     // Redefinicao de senha pelo administrador: nao exige a senha antiga e derruba sessoes.
     app.post('/api/auth/users/:id/password', async (req, res) => {
-      if (!isAdmin(req)) return forbid(res);
+      if (!isAdmin(req)) return forbid(res, req);
       try {
         const user = await db.getUserById(req.params.id);
         if (!user || userTenant(user) !== String(req.tenantId || 'default')) {
@@ -693,6 +758,14 @@ function createAuth({ db } = {}) {
     // entra com ela, mas fica obrigado a cadastrar uma nova senha no primeiro acesso.
     app.post('/api/auth/users/:id/initial-password', async (req, res) => {
       if (!isDeveloper(req)) {
+        notifySecurity('access_denied', {
+          ip: String(req.ip || ''),
+          method: req.method,
+          path: String(req.originalUrl || req.url || '').split('?')[0],
+          email: req.user?.email || '',
+          userId: req.user?.id || '',
+          metadata: { role: req.user?.role || '', feature: 'initial-password' }
+        }, req);
         return res.status(403).json({
           codigo: 'FORBIDDEN',
           erro: 'Somente o desenvolvedor pode definir a senha inicial'
@@ -735,6 +808,14 @@ function createAuth({ db } = {}) {
     // Funcoes visiveis no painel: somente o desenvolvedor configura por usuario.
     app.put('/api/auth/users/:id/permissions', async (req, res) => {
       if (!isDeveloper(req)) {
+        notifySecurity('access_denied', {
+          ip: String(req.ip || ''),
+          method: req.method,
+          path: String(req.originalUrl || req.url || '').split('?')[0],
+          email: req.user?.email || '',
+          userId: req.user?.id || '',
+          metadata: { role: req.user?.role || '', feature: 'permissions' }
+        }, req);
         return res.status(403).json({
           codigo: 'FORBIDDEN',
           erro: 'Somente o desenvolvedor pode definir as funções visíveis'
@@ -777,7 +858,7 @@ function createAuth({ db } = {}) {
     });
 
     app.post('/api/auth/users/:id/2fa/reset', async (req, res) => {
-      if (!isAdmin(req)) return forbid(res);
+      if (!isAdmin(req)) return forbid(res, req);
       try {
         const user = await db.getUserById(req.params.id);
         if (!user || userTenant(user) !== String(req.tenantId || 'default')) {
@@ -795,7 +876,7 @@ function createAuth({ db } = {}) {
 
     // Trilha de auditoria do tenant, somente leitura para administradores.
     app.get('/api/auth/audit', async (req, res) => {
-      if (!isAdmin(req)) return forbid(res);
+      if (!isAdmin(req)) return forbid(res, req);
       try {
         if (typeof db.listAuthEvents !== 'function') return res.json([]);
         const parsed = Number.parseInt(String(req.query.limit ?? '100'), 10);
@@ -808,7 +889,7 @@ function createAuth({ db } = {}) {
     });
 
     app.delete('/api/auth/users/:id', async (req, res) => {
-      if (!isAdmin(req)) return forbid(res);
+      if (!isAdmin(req)) return forbid(res, req);
       try {
         if (req.params.id === req.user.id) {
           return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Nao e possivel excluir o proprio usuario' });
@@ -857,7 +938,11 @@ function createAuth({ db } = {}) {
     return true;
   }
 
-  return { middleware, registerRoutes, socketAuthorize, bootstrapAdmin, hashPassword, verifyPassword, COOKIE_NAME };
+  return {
+    middleware, registerRoutes, socketAuthorize, bootstrapAdmin,
+    hashPassword, verifyPassword, COOKIE_NAME,
+    setSecurityHook, notifySecurity
+  };
 }
 
 module.exports = {

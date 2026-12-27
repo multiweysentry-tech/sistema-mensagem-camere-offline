@@ -6,7 +6,8 @@ const whatsappRemoto = require('./lib/whatsapp');
 const { registerWebhook } = require('./lib/webhook');
 const { registerMetaWebhook } = require('./lib/meta-webhook');
 const csp = require('./lib/csp');
-const { createCsrfProtection, createRateLimiters } = require('./lib/security');
+const { createCsrfProtection, createRateLimiters, isSuspiciousPath } = require('./lib/security');
+const { createSecurityBot } = require('./lib/security-bot');
 const envPath = path.join(__dirname, '.env');
 if (!process.env.VERCEL && fs.existsSync(envPath)) {
   for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
@@ -234,6 +235,20 @@ function createApp(options = {}) {
   const app = express();
   // Atras de proxy reverso/Vercel, confia no primeiro hop para IP real e cookie Secure.
   if (process.env.VERCEL || process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
+  const securityBot = createSecurityBot({
+    db,
+    tenantId: options.tenantId || 'default',
+    webhookUrl: process.env.SECURITY_ALERT_WEBHOOK_URL,
+    whatsappTo: process.env.SECURITY_ALERT_WHATSAPP_TO,
+    sendWhatsapp: (to, text) => {
+      if (sessionManager) return sessionManager.getOrCreate('default', 'default').sendMessage(to, text);
+      if (typeof wa?.sendMessage === 'function') return wa.sendMessage(to, text);
+      throw new Error('WhatsApp nao configurado');
+    }
+  });
+  if (auth && typeof auth.setSecurityHook === 'function') {
+    auth.setSecurityHook((event, fields) => securityBot.observe({ ...fields, event }));
+  }
   const painelNocDir = fs.existsSync(path.join(__dirname, 'PAINEL NOC - CAMERAS OFFLINE'))
     ? path.join(__dirname, 'PAINEL NOC - CAMERAS OFFLINE')
     : path.join(__dirname, 'painel-noc');
@@ -276,6 +291,19 @@ function createApp(options = {}) {
     crossOriginResourcePolicy: { policy: 'cross-origin' },
     hsts: isProduction ? undefined : false
   }));
+  // Bloqueia caminhos tipicos de scanners/invasao antes de qualquer rota.
+  app.use((req, res, next) => {
+    const fullPath = String(req.originalUrl || req.url || '').split('?')[0];
+    if (!isSuspiciousPath(fullPath)) return next();
+    securityBot.reportThreat('malicious_path', {
+      ip: String(req.ip || ''),
+      method: req.method,
+      path: fullPath,
+      userAgent: String(req.headers?.['user-agent'] || ''),
+      metadata: { query: String(req.originalUrl || '').includes('?') }
+    }).catch(() => {});
+    return res.status(404).json({ codigo: 'NOT_FOUND', erro: 'Rota nao encontrada' });
+  });
   // Webhooks sao autenticados por assinatura HMAC e ficam fora da checagem CSRF.
   const webhookRoutes = new Set([
     '/api/whatsapp/webhook',
@@ -283,11 +311,15 @@ function createApp(options = {}) {
     '/api/whatsapp/datafy/webhook'
   ]);
   if (wa.webhookConfig?.route) webhookRoutes.add(String(wa.webhookConfig.route).split('?')[0]);
-  app.use(createCsrfProtection({ excludedPaths: [...webhookRoutes] }));
+  app.use(createCsrfProtection({
+    excludedPaths: [...webhookRoutes],
+    onBlocked: details => securityBot.reportThreat('csrf_blocked', details).catch(() => {})
+  }));
   const whatsappSendsInProgress = new Set();
   const nocStorage = require('./lib/noc-storage');
   const server = http.createServer(app);
   const io = new Server(server);
+  securityBot.setIO(io);
 
   if (sessionManager) sessionManager.setIO(io);
   else wa.setIO(io);
@@ -321,7 +353,19 @@ function createApp(options = {}) {
   const { log: logEvent } = require('./logger');
   const logWebhook = {
     info: fields => logEvent('info', 'webhook', fields),
-    warn: fields => logEvent('warn', 'webhook', fields),
+    warn: fields => {
+      logEvent('warn', 'webhook', fields);
+      const eventName = String(fields?.event || '');
+      if (eventName.endsWith('webhook_signature_invalid') || eventName.endsWith('assinatura_invalida')) {
+        securityBot.reportThreat('webhook_signature_invalid', {
+          ip: String(fields?.ip || ''),
+          method: fields?.method || 'POST',
+          path: String(fields?.path || ''),
+          userAgent: String(fields?.userAgent || ''),
+          metadata: { event: eventName }
+        }).catch(() => {});
+      }
+    },
     error: fields => logEvent('error', 'webhook', fields)
   };
   registerWebhook(app, {
@@ -422,7 +466,9 @@ function createApp(options = {}) {
   });
 
   // Rate limiting best-effort por instancia (serverless) antes da autenticacao.
-  const rateLimiters = createRateLimiters();
+  const rateLimiters = createRateLimiters({
+    onRateLimited: details => securityBot.reportThreat('rate_limited', details).catch(() => {})
+  });
   app.use('/api', rateLimiters.general);
   app.use('/api', rateLimiters.sensitive);
 
@@ -442,6 +488,15 @@ function createApp(options = {}) {
       if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
       const fullPath = String(req.originalUrl || '').split('?')[0];
       if (authSelfService.has(fullPath)) return next();
+      securityBot.reportThreat('access_denied', {
+        ip: String(req.ip || ''),
+        method: req.method,
+        path: fullPath,
+        email: req.user.email || '',
+        userId: req.user.id || '',
+        userAgent: String(req.headers?.['user-agent'] || ''),
+        metadata: { role: req.user.role || '', feature: 'viewer_write' }
+      }).catch(() => {});
       return res.status(403).json({ codigo: 'FORBIDDEN', erro: 'Acao permitida apenas para administradores' });
     });
     auth.registerRoutes(app);
@@ -458,6 +513,79 @@ function createApp(options = {}) {
     app.post('/api/auth/login', (req, res) => res.status(400).json({ codigo: 'AUTH_DISABLED', erro: 'Autenticacao nao configurada neste servidor' }));
     app.post('/api/auth/logout', (req, res) => res.json({ ok: true }));
   }
+
+  // ---- SECURITY: exclusivo do desenvolvedor ----
+  const isDeveloperRequest = req => Boolean(req.user?.isDeveloper && req.user.role === 'admin');
+  const forbidSecurity = (req, res) => {
+    securityBot.reportThreat('access_denied', {
+      ip: String(req.ip || ''),
+      method: req.method,
+      path: String(req.originalUrl || req.url || '').split('?')[0],
+      email: req.user?.email || '',
+      userId: req.user?.id || '',
+      userAgent: String(req.headers?.['user-agent'] || ''),
+      metadata: { feature: 'security' }
+    }).catch(() => {});
+    return res.status(403).json({ codigo: 'FORBIDDEN', erro: 'Acesso restrito ao desenvolvedor' });
+  };
+
+  app.get('/api/security/status', async (req, res) => {
+    if (!isDeveloperRequest(req)) return forbidSecurity(req, res);
+    try {
+      const tenantId = String(req.tenantId || 'default');
+      await securityBot.scan({ tenantId, throttleMs: 15000 });
+      return res.json(await securityBot.getStatus({ tenantId }));
+    } catch (error) {
+      return res.status(500).json({ codigo: 'SECURITY_ERROR', erro: error.message });
+    }
+  });
+
+  app.get('/api/security/alerts', async (req, res) => {
+    if (!isDeveloperRequest(req)) return forbidSecurity(req, res);
+    try {
+      const tenantId = String(req.tenantId || 'default');
+      const parsedLimit = Number.parseInt(String(req.query.limit ?? '100'), 10);
+      const limit = Number.isFinite(parsedLimit) ? Math.max(1, Math.min(parsedLimit, 200)) : 100;
+      const status = ['open', 'acked', 'all'].includes(String(req.query.status || '')) ? String(req.query.status) : 'all';
+      const alerts = await securityBot.listAlerts({ tenantId, limit, status });
+      return res.json(alerts);
+    } catch (error) {
+      return res.status(500).json({ codigo: 'SECURITY_ERROR', erro: error.message });
+    }
+  });
+
+  app.post('/api/security/scan', async (req, res) => {
+    if (!isDeveloperRequest(req)) return forbidSecurity(req, res);
+    try {
+      const tenantId = String(req.tenantId || 'default');
+      return res.json(await securityBot.scan({ tenantId, force: true }));
+    } catch (error) {
+      return res.status(500).json({ codigo: 'SECURITY_ERROR', erro: error.message });
+    }
+  });
+
+  app.post('/api/security/alerts/ack-all', async (req, res) => {
+    if (!isDeveloperRequest(req)) return forbidSecurity(req, res);
+    try {
+      const tenantId = String(req.tenantId || 'default');
+      const acked = await securityBot.ackAll({ tenantId, userId: req.user.id });
+      return res.json({ ok: true, acked });
+    } catch (error) {
+      return res.status(500).json({ codigo: 'SECURITY_ERROR', erro: error.message });
+    }
+  });
+
+  app.post('/api/security/alerts/:id/ack', async (req, res) => {
+    if (!isDeveloperRequest(req)) return forbidSecurity(req, res);
+    try {
+      const tenantId = String(req.tenantId || 'default');
+      const alert = await securityBot.ackAlert(req.params.id, { tenantId, userId: req.user.id });
+      if (!alert) return res.status(404).json({ codigo: 'NOT_FOUND', erro: 'Alerta nao encontrado' });
+      return res.json({ ok: true, alert });
+    } catch (error) {
+      return res.status(500).json({ codigo: 'SECURITY_ERROR', erro: error.message });
+    }
+  });
 
   app.get('/api/health', async (req, res) => {
     try {
@@ -843,8 +971,8 @@ function createApp(options = {}) {
         typeof text !== 'string' || !text.trim() || text.length > 4096) {
       return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Informe um telefone e uma mensagem valida (ate 4096 caracteres)' });
     }
-    if (buttons !== undefined && (!Array.isArray(buttons) || buttons.length < 2 || buttons.length > 3)) {
-      return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Informe de 2 a 3 botoes' });
+    if (buttons !== undefined && (!Array.isArray(buttons) || buttons.length < 2 || buttons.length > 4)) {
+      return res.status(400).json({ codigo: 'VALIDATION_ERROR', erro: 'Informe de 2 a 4 botoes' });
     }
     const phone = normalizePhone(to);
     try {
@@ -1504,6 +1632,7 @@ function createApp(options = {}) {
   };
   app.server = server;
   app.io = io;
+  app.securityBot = securityBot;
   return app;
 }
 
@@ -1621,6 +1750,7 @@ if (require.main === module) {
   });
 
   async function shutdown() {
+    if (app.securityBot) app.securityBot.stopScheduler();
     if (nocWatcher) nocWatcher.stop();
     queue.stop();
     if (sessionManager) await Promise.allSettled(sessionManager.all().map(session => session.disconnect({ logout: false })));
@@ -1644,6 +1774,7 @@ if (require.main === module) {
       console.log(`Servidor rodando em http://${host}:${port}`);
       log('info', 'server.listening', { host, port, auth: Boolean(auth) });
       bots.startSchedulers().catch(error => log('error', 'bots.scheduler_failed', { error }));
+      app.securityBot.startScheduler();
       if (sessionManager) sessionManager.restore().catch(error => log('error', 'wa.restore_failed', { error }));
       if (nocWatcher) nocWatcher.start();
       queue.start();
