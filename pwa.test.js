@@ -141,6 +141,19 @@ test('banco, autenticacao e interface expõem autorizacao PWA', () => {
   assert.match(html, /syncPwaAccess\(\);\s*\n\s*if\(authRequired\)/);
   assert.match(html, /async function installPwa\(\)/);
   assert.match(html, /await apiRequest\("\/api\/pwa\/install"\)/);
+  // O link do manifest precisa enviar cookies; sem isso o Chrome recebe 401
+  // no manifest (a requisicao nativa do manifest e sem credenciais) e o PWA
+  // nunca fica instalavel / beforeinstallprompt nunca dispara.
+  assert.match(html, /link\.crossOrigin="use-credentials"/);
+  const installStart = html.indexOf('async function installPwa()');
+  const installEnd = html.indexOf('async function loadFromApi()', installStart);
+  assert.ok(installStart >= 0 && installEnd > installStart);
+  const installSource = html.slice(installStart, installEnd);
+  // prompt() precisa acontecer antes de qualquer await para preservar o gesto do usuario.
+  const promptPos = installSource.indexOf('promptEvent.prompt()');
+  const apiAwaitPos = installSource.indexOf('await apiRequest("/api/pwa/install")');
+  assert.ok(promptPos >= 0 && apiAwaitPos >= 0);
+  assert.ok(promptPos < apiAwaitPos, 'promptEvent.prompt() deve preceder o await da API');
   assert.match(html, /navigator\.serviceWorker\.register\("\/sw\.js",\{scope:"\/"\}\)/);
   assert.match(html, /window\.addEventListener\("beforeinstallprompt"/);
   assert.match(html, /window\.addEventListener\("appinstalled"/);

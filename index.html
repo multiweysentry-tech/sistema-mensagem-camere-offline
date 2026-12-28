@@ -1387,6 +1387,9 @@ function syncPwaManifest(enabled){
   document.querySelectorAll('link[rel="manifest"]').forEach(el=>el.remove());
   const link=document.createElement("link");
   link.rel="manifest";link.id="pwa-manifest";link.href="/manifest.webmanifest";
+  // O Chrome busca o manifest sem cookies por padrao; sem este atributo o
+  // endpoint protegido responde 401 e o app nunca fica instalavel.
+  link.crossOrigin="use-credentials";
   document.head.appendChild(link);
   pwaManifestActive=true;
  }else if(existing||pwaManifestActive){
@@ -1478,19 +1481,25 @@ function closePwaHelp(){
 }
 async function installPwa(){
  if(!pwaEligible()){toast("Seu usuário não está autorizado a baixar o aplicativo");return}
- try{await apiRequest("/api/pwa/install")}catch(e){toast(e.message||"Instalação não autorizada");return}
  if(pwaInstalled||pwaInstalledMode()){toast("O aplicativo OFF ZERO já está instalado neste dispositivo");return}
- await registerPwaServiceWorker();
- if(pwaPrompt){
-  const promptEvent=pwaPrompt;pwaPrompt=null;
+ const promptEvent=pwaPrompt;
+ if(promptEvent){
+  // prompt() precisa ser chamado dentro do gesto do clique, antes de
+  // qualquer await (a ativação transitória do usuário expira na rede).
+  pwaPrompt=null;
+  let promptError=null;
+  try{promptEvent.prompt()}catch(e){promptError=e}
+  try{await apiRequest("/api/pwa/install")}catch(e){toast(e.message||"Instalação não autorizada");return}
+  if(promptError){openPwaHelp();return}
   try{
-   promptEvent.prompt();
    const choice=await promptEvent.userChoice;
    if(choice&&choice.outcome==="accepted")toast("Instalação do aplicativo iniciada");
    else toast("Instalação cancelada. Use o botão Baixar app quando quiser instalar.");
   }catch(e){openPwaHelp()}
   return;
  }
+ try{await apiRequest("/api/pwa/install")}catch(e){toast(e.message||"Instalação não autorizada");return}
+ await registerPwaServiceWorker();
  openPwaHelp();
 }
 async function loadFromApi(){
