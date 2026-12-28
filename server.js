@@ -451,6 +451,15 @@ function createApp(options = {}) {
     res.set('Cache-Control', 'public, max-age=0');
     return res.sendFile(path.join(__dirname, 'phone-utils.js'));
   });
+  // Fontes e icones locais (instalados via npm/GitHub) para o app funcionar bem no PWA.
+  app.use('/vendor/bootstrap-icons', express.static(
+    path.join(__dirname, 'node_modules', 'bootstrap-icons', 'font'),
+    { maxAge: '7d', index: false }
+  ));
+  app.use('/vendor/plus-jakarta-sans', express.static(
+    path.join(__dirname, 'node_modules', '@fontsource-variable', 'plus-jakarta-sans'),
+    { maxAge: '7d', index: false }
+  ));
   // Manifest e Service Worker do PWA: somente usuarios autenticados e
   // autorizados pelo desenvolvedor conseguem baixar/instalar o aplicativo.
   const pwaNoStore = (req, res, next) => {

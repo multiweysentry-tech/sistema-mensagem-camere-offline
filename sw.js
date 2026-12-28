@@ -3,12 +3,17 @@
 // Service Worker do OFF ZERO (PWA). Mantem apenas o shell estatico em cache
 // para abrir o painel offline; nenhuma resposta de /api/ ou HTML autenticado
 // e armazenada, preservando dados de cameras, conversas e sessoes.
-const CACHE_NAME = 'off-zero-pwa-v1';
+const CACHE_NAME = 'off-zero-pwa-v2';
 const SHELL_ASSETS = [
   '/logo-sentry.png',
   '/login-bg.jpg',
   '/phone-utils.js',
   '/manifest.webmanifest',
+  '/vendor/bootstrap-icons/bootstrap-icons.min.css',
+  '/vendor/bootstrap-icons/fonts/bootstrap-icons.woff2',
+  '/vendor/plus-jakarta-sans/index.css',
+  '/vendor/plus-jakarta-sans/files/plus-jakarta-sans-latin-wght-normal.woff2',
+  '/vendor/plus-jakarta-sans/files/plus-jakarta-sans-latin-ext-wght-normal.woff2',
   '/pwa/icon-180.png',
   '/pwa/icon-192.png',
   '/pwa/icon-512.png',

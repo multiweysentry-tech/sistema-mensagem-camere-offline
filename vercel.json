@@ -7,7 +7,7 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 10,
-      "includeFiles": "{index.html,logo-sentry.png,login-bg.jpg,phone-utils.js,manifest.webmanifest,sw.js,pwa/**,lib/**,PAINEL NOC - CAMERAS OFFLINE/**,painel-noc/**,server.js}"
+      "includeFiles": "{index.html,logo-sentry.png,login-bg.jpg,phone-utils.js,manifest.webmanifest,sw.js,pwa/**,node_modules/bootstrap-icons/font/**,node_modules/@fontsource-variable/plus-jakarta-sans/**,lib/**,PAINEL NOC - CAMERAS OFFLINE/**,painel-noc/**,server.js}"
     }
   }
 }

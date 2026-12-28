@@ -13,6 +13,29 @@
   "background_color": "#05080c",
   "theme_color": "#0f5c57",
   "categories": ["business", "productivity", "utilities"],
+  "shortcuts": [
+    {
+      "name": "Dashboard",
+      "short_name": "Dashboard",
+      "description": "Visão geral do fluxo de câmeras offline",
+      "url": "/#dash",
+      "icons": [{ "src": "/pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Offline",
+      "short_name": "Offline",
+      "description": "Câmeras offline e responsáveis",
+      "url": "/#offline",
+      "icons": [{ "src": "/pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Central WhatsApp",
+      "short_name": "WhatsApp",
+      "description": "Conversas e envio pelo WhatsApp",
+      "url": "/#whatsapp",
+      "icons": [{ "src": "/pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ],
   "icons": [
     {
       "src": "/pwa/icon-180.png",

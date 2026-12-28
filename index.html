@@ -15,7 +15,9 @@
 <link rel="icon" type="image/png" sizes="192x192" href="/pwa/icon-192.png">
 <link rel="apple-touch-icon" href="/pwa/icon-180.png">
 <script>if(['127.0.0.1','localhost','::1'].includes(location.hostname))document.write('<script src="/socket.io/socket.io.js"><\/script>');</script>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+<meta name="format-detection" content="telephone=no">
+<link rel="stylesheet" href="/vendor/plus-jakarta-sans/index.css">
+<link rel="stylesheet" href="/vendor/bootstrap-icons/bootstrap-icons.min.css">
 <script src="/phone-utils.js"></script>
 <style>
 :root{--bg:#eef1ef;--panel:#fff;--ink:#17211f;--mut:#5d6b68;--line:#d5dcd9;--brand:#0f5c57;--brandfg:#fff;--red:#c8372d;--redbg:#fbe7e5;--amb:#9a6208;--ambbg:#fbf0d9;--blu:#245a9e;--blubg:#e3edf9;--grn:#26734d;--grnbg:#e0f2e8;--wa:#dcf8c6;--chat:#e9e4da;
@@ -24,7 +26,7 @@ box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:en
 :root[data-theme="dark"]{--bg:#10171a;--panel:#18222a;--ink:#e6eeec;--mut:#98a9a5;--line:#2c3a42;--brand:#4fb5ab;--brandfg:#08201e;--red:#ff8a80;--redbg:#3a1d1d;--amb:#f0b95a;--ambbg:#392c12;--blu:#8dbbf0;--blubg:#162a42;--grn:#7ccf9f;--grnbg:#14301f;--wa:#1f4a35;--chat:#1c2429;color-scheme:dark}
 *{box-sizing:border-box}
 html{scroll-padding-top:env(safe-area-inset-top,0px)}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Plus Jakarta Sans Variable","Plus Jakarta Sans",system-ui,-apple-system,"Segoe UI",sans-serif}
 button,input,textarea{font:inherit;color:inherit}
 .app{display:grid;grid-template-columns:230px 1fr;min-height:100vh}
 aside{background:#031B34;border-right:1px solid var(--line);padding:20px 12px;position:sticky;top:0;align-self:start;height:100vh;color:#e6eeec}
@@ -143,10 +145,108 @@ body.login-bg main{max-width:none;min-height:100vh;padding:clamp(20px,4vw,64px);
 .login-card .note{background:rgba(200,55,45,.18);color:#ffb4ac;border:1px solid rgba(255,120,110,.35)}
 @media (max-width:900px){body.login-bg{background-attachment:scroll}body.login-bg main{justify-content:center;padding:20px}}
 @media (max-width:420px){.login-card{padding:22px 18px}}
-@media (max-width:820px){.app{grid-template-columns:1fr}aside{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}nav{display:flex;overflow-x:auto}nav button{border-left:0;border-bottom:3px solid transparent;white-space:nowrap;width:auto;border-radius:0}nav button.on{border-bottom-color:var(--brand)}.two{grid-template-columns:1fr}main{padding:16px}}
+@media (max-width:820px){.two{grid-template-columns:1fr}}
 .pwa-modal{position:fixed;inset:0;z-index:70;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(3,7,11,.72)}
 .pwa-card{width:min(480px,100%);background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:18px;box-shadow:0 24px 70px rgba(0,0,0,.5)}
 .pwa-card .note{background:var(--ambbg);color:var(--ink);border:1px solid var(--line)}
+/* ===== Experiencia mobile / PWA (navegador ou app instalado) ===== */
+.m-top,.m-nav,.m-sheet-back{display:none}
+.m-top{position:fixed;top:0;left:0;right:0;z-index:60;height:calc(56px + env(safe-area-inset-top,0px));padding:env(safe-area-inset-top,0px) 12px 0;align-items:center;justify-content:space-between;gap:10px;background:rgba(3,27,52,.94);color:#e6eeec;border-bottom:1px solid rgba(255,255,255,.1);box-shadow:0 6px 24px rgba(3,10,20,.18);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.m-brand{font-weight:800;font-size:19px;letter-spacing:.4px;white-space:nowrap}
+.m-brand .off{color:#ffcc00}
+.m-top-actions{display:flex;align-items:center;gap:6px}
+.m-net{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;padding:4px 8px;border-radius:999px;background:rgba(255,255,255,.1);color:#cfe0dc;white-space:nowrap}
+.m-net .bi{font-size:12px}
+.m-net.offline{background:rgba(200,55,45,.25);color:#ffb4ac}
+.m-iconbtn{width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:11px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);color:#e6eeec;font-size:16px;cursor:pointer;padding:0;-webkit-tap-highlight-color:transparent}
+.m-iconbtn:active{transform:scale(.94)}
+.m-iconbtn.m-install{background:#ffcc00;border-color:#ffcc00;color:#08131f}
+.m-nav{position:fixed;left:0;right:0;bottom:0;z-index:60;grid-template-columns:repeat(5,minmax(0,1fr));gap:2px;padding:6px 6px calc(6px + env(safe-area-inset-bottom,0px));background:var(--panel);border-top:1px solid var(--line);box-shadow:0 -10px 30px rgba(3,10,20,.14)}
+.m-nav .m-tab{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:52px;width:100%;padding:4px 2px;border:0;border-radius:12px;background:none;color:var(--mut);font-size:10.5px;font-weight:600;line-height:1.15;text-align:center;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:color .15s,background .15s,transform .12s}
+.m-nav .m-tab .bi{font-size:19px;line-height:1;opacity:.9}
+.m-nav .m-tab span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.m-nav .m-tab:hover{background:var(--bg)}
+.m-nav .m-tab:active{transform:scale(.95)}
+.m-nav .m-tab.on{color:var(--brand);background:var(--bg)}
+.m-nav .m-tab.on::before{content:"";position:absolute;top:-6px;left:50%;width:28px;height:3px;border-radius:0 0 4px 4px;background:var(--brand);transform:translateX(-50%)}
+.m-nav .m-tab .n{position:absolute;top:5px;right:calc(50% - 26px);min-width:17px;height:17px;padding:0 5px;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;line-height:1;border-radius:999px;background:var(--redbg);color:var(--red)}
+.m-nav .m-tab[data-k=notificado] .n{background:var(--ambbg);color:var(--amb)}
+.m-sheet-back{position:fixed;inset:0;z-index:80;align-items:flex-end;justify-content:center;padding:0;background:rgba(3,7,11,.58);backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px)}
+.m-sheet-back.on{display:flex}
+.m-sheet{width:min(560px,100%);max-height:86vh;max-height:86dvh;overflow:auto;overscroll-behavior:contain;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-bottom:0;border-radius:22px 22px 0 0;padding:10px 14px calc(16px + env(safe-area-inset-bottom,0px));box-shadow:0 -24px 70px rgba(0,0,0,.4);animation:sheetUp .28s cubic-bezier(.23,1,.32,1) both}
+@keyframes sheetUp{from{transform:translateY(100%)}to{transform:none}}
+.m-sheet-grab{width:42px;height:4px;border-radius:999px;background:var(--line);margin:0 auto 10px}
+.m-sheet-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.m-sheet-head b{font-size:16px}
+.m-sheet-head .m-close{width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:11px;background:var(--bg);color:var(--ink);font-size:15px;cursor:pointer;padding:0}
+.m-sheet-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.m-sheet-item{display:flex;align-items:center;gap:8px;min-height:48px;padding:10px 11px;border:1px solid var(--line);border-radius:13px;background:var(--bg);color:var(--ink);font-size:13px;font-weight:600;text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.m-sheet-item .bi{font-size:17px;color:var(--brand);min-width:19px;text-align:center}
+.m-sheet-item span:not(.n){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.m-sheet-item.on{border-color:var(--brand);color:var(--brand);background:var(--panel);box-shadow:inset 0 0 0 1px var(--brand)}
+.m-sheet-item:active{transform:scale(.98)}
+.m-sheet-item .n{margin-left:auto;min-width:21px;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:700;text-align:center;background:var(--redbg);color:var(--red)}
+.m-sheet-item[data-m-tab=notificado] .n{background:var(--ambbg);color:var(--amb)}
+.m-sheet-actions{display:flex;flex-direction:column;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.m-action{display:flex;align-items:center;gap:10px;width:100%;min-height:48px;padding:10px 13px;border:1px solid var(--line);border-radius:13px;background:var(--panel);color:var(--ink);font-size:14px;font-weight:600;text-align:left;cursor:pointer}
+.m-action .bi{font-size:17px}
+.m-action:disabled{opacity:.65;cursor:default}
+.m-action-primary{background:var(--brand);border-color:var(--brand);color:var(--brandfg)}
+.m-action-danger{color:var(--red)}
+body.m-sheet-open{overflow:hidden}
+.login-mark{font-weight:800;font-size:16px;letter-spacing:.5px;color:#fff;margin-bottom:14px}
+.login-mark .off{color:#ffcc00}
+@media (max-width:820px){
+ body:not(.login-bg).m-ready .m-top{display:flex}
+ body.m-ready .m-nav{display:grid}
+ aside{display:none}
+ .app{display:block;min-height:100vh}
+ main{max-width:none;width:100%;padding:16px}
+ body.m-ready main{padding-top:calc(68px + env(safe-area-inset-top,0px));padding-bottom:calc(84px + env(safe-area-inset-bottom,0px))}
+ body.m-ready main.noc-full{padding:calc(56px + env(safe-area-inset-top,0px)) 0 calc(68px + env(safe-area-inset-bottom,0px))}
+ body.login-bg main{padding:calc(20px + env(safe-area-inset-top,0px)) 16px calc(20px + env(safe-area-inset-bottom,0px))}
+ body.login-bg .app{display:block}
+ .login-card{width:100%;max-width:420px;padding:24px 18px;border-radius:18px}
+ .login-card h1{font-size:22px}
+ .login-card .act{flex-direction:column;align-items:stretch}
+ .login-card .btn{width:100%;min-height:48px}
+ .two{grid-template-columns:1fr;gap:14px}
+ .dgrid{grid-template-columns:1fr;gap:12px}
+ .kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:16px}
+ .kpi{min-width:0;border-radius:12px;padding:12px 13px}
+ .kpi b{font-size:24px}
+ .box,.grp,.card{border-radius:12px}
+ .box{padding:14px}
+ .grp{padding:13px}
+ .flow{gap:8px}
+ .flow .flow-step,.flow-split .flow-step{flex:0 0 auto;width:100%;min-height:52px;border-radius:12px;padding:11px 12px}
+ .flow-split{flex:1 1 100%;flex-direction:column}
+ .flow-arrow{display:none}
+ h1{font-size:20px}
+ input,select,textarea{font-size:16px!important;min-height:46px;border-radius:11px;padding:10px 12px}
+ input[type=checkbox],input[type=radio]{width:auto!important;min-height:0;padding:0;border-radius:0}
+ input[type=file]{padding:8px}
+ select{width:100%;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+ label{font-size:13px;margin:12px 0 5px}
+ .btn{min-height:44px;padding:10px 14px;border-radius:11px}
+ .btn.s{min-height:38px;padding:7px 11px}
+ .act{gap:8px}
+ .act .btn{flex:1 1 auto}
+ .grp .act .btn,.box .act .btn{flex:1 1 150px}
+ .gh{gap:8px}
+ .chips{gap:7px}
+ .chip{padding:4px 9px}
+ .rk{grid-template-columns:112px 1fr 30px;gap:6px}
+ .perm-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px}
+ .perm-grid label{min-height:34px;margin:0}
+ .chat{max-height:45vh}
+ .toast{left:12px;right:12px;bottom:calc(82px + env(safe-area-inset-bottom,0px));transform:translateY(8px);max-width:none;text-align:center;border-radius:12px;font-size:14px;padding:11px 14px}
+ .toast.on{transform:none}
+ .pwa-modal{align-items:flex-end;padding:12px}
+ .pwa-card{width:100%;border-radius:18px;max-height:86vh;overflow:auto}
+}
+@media (max-width:360px){.m-sheet-grid{grid-template-columns:1fr}.m-net>span{display:none}.m-net{padding:5px 7px}}
+@media (prefers-reduced-motion:reduce){.m-sheet{animation:none}.m-nav .m-tab,.m-sheet-item,.m-iconbtn{transition:none}}
 </style>
 </head>
 <body>
@@ -161,6 +261,27 @@ body.login-bg main{max-width:none;min-height:100vh;padding:clamp(20px,4vw,64px);
 <main>
  <div id="view"></div>
 </main>
+</div>
+<header class="m-top" id="m-top" aria-label="OFF ZERO">
+ <div class="m-brand" aria-label="OFF ZERO"><span class="off">OFF</span> ZERO</div>
+ <div class="m-top-actions">
+  <span class="m-net" id="m-net" role="status" aria-live="polite" title="Status da conexao"><i class="bi bi-wifi" id="m-net-icon"></i><span id="m-net-label">Online</span></span>
+  <button type="button" class="m-iconbtn m-install" id="m-top-install" style="display:none" onclick="installPwa()" aria-label="Baixar app" title="Baixar app"><i class="bi bi-download"></i></button>
+  <button type="button" class="m-iconbtn" data-m-theme aria-label="Alternar tema" title="Alternar tema"><i class="bi bi-circle-half"></i></button>
+ </div>
+</header>
+<nav class="m-nav" id="m-nav" aria-label="Navegacao principal"></nav>
+<div class="m-sheet-back" id="m-sheet-back" aria-hidden="true" onclick="if(event.target===this)closeMobileMenu()">
+ <div class="m-sheet" role="dialog" aria-modal="true" aria-labelledby="m-sheet-title">
+  <div class="m-sheet-grab" aria-hidden="true"></div>
+  <div class="m-sheet-head"><b id="m-sheet-title">Menu</b><button type="button" class="m-close" data-m-close aria-label="Fechar menu"><i class="bi bi-x-lg"></i></button></div>
+  <div class="m-sheet-grid" id="m-sheet-grid"></div>
+  <div class="m-sheet-actions">
+   <button type="button" class="m-action m-action-primary" id="m-sheet-install" style="display:none" onclick="installPwa()"><i class="bi bi-download"></i><span class="lbl">Baixar app</span></button>
+   <button type="button" class="m-action" data-m-theme><i class="bi bi-circle-half"></i><span>Alternar tema</span></button>
+   <button type="button" class="m-action m-action-danger" id="m-sheet-logout" style="display:none" onclick="doLogout()"><i class="bi bi-box-arrow-right"></i><span>Sair</span></button>
+  </div>
+ </div>
 </div>
 <div class="toast" id="toast"></div>
 <div class="pwa-modal" id="pwa-help" style="display:none" role="dialog" aria-modal="true" aria-labelledby="pwa-help-title" onclick="if(event.target===this)closePwaHelp()">
@@ -1167,6 +1288,14 @@ const isAdmin=()=>currentUser?.role==="admin";
 const isDeveloper=()=>Boolean(currentUser&&currentUser.role==="admin"&&(currentUser.isDeveloper||String(currentUser.email||"").trim().toLowerCase()==="admin@multiweysentry.com.br"));
 const canInstallPwa=()=>Boolean(currentUser&&(currentUser.pwaAllowed||isDeveloper()));
 const TAB_KEYS=TABS.map(t=>t.k);
+const NAV_ICONS={dash:"bi-grid-1x2-fill",offline:"bi-exclamation-triangle-fill",notificado:"bi-bell-fill",analisando:"bi-search",aguardando:"bi-tools",validacao:"bi-check2-square",resolvido:"bi-check-circle-fill",whatsapp:"bi-whatsapp",instances:"bi-phone-fill",diag:"bi-activity",templates:"bi-file-earmark-text",reports:"bi-bar-chart-fill",painelnoc:"bi-display",botconfig:"bi-gear-fill",blocklist:"bi-slash-circle",users:"bi-people-fill",security:"bi-shield-lock-fill"};
+const MOBILE_PRIMARY=["dash","offline","notificado","whatsapp"];
+const MOBILE_LABELS={dash:"Painel",offline:"Offline",notificado:"Notificados",whatsapp:"WhatsApp"};
+function tabBadge(t){
+ if(t.k==="security")return {n:securityOpenCount()};
+ if(t.k==="dash"||t.k==="painelnoc"||t.k==="users")return null;
+ return {n:new Set(cams.filter(c=>c.status===t.k).map(c=>c.resp)).size};
+}
 function allowedTabsFor(user){
  if(!user)return authRequired?[]:TAB_KEYS.filter(k=>k!=="users"&&k!=="security");
  const dev=Boolean(user.role==="admin"&&(user.isDeveloper||String(user.email||"").trim().toLowerCase()==="admin@multiweysentry.com.br"));
@@ -1285,16 +1414,37 @@ async function unregisterPwaServiceWorker(){
   }
  }catch(e){}
 }
+function syncStandaloneClass(){
+ const standalone=Boolean(pwaInstalled||pwaInstalledMode());
+ document.body.classList.toggle("is-standalone",standalone);
+}
 function syncPwaAccess(){
  const eligible=pwaEligible();
+ const launched=pwaInstalled||pwaInstalledMode();
  const btn=document.getElementById("install-app");
  if(btn){
-  const launched=pwaInstalled||pwaInstalledMode();
   btn.style.display=eligible?"block":"none";
   btn.textContent=launched?"App instalado":"Baixar app";
   btn.disabled=eligible&&launched;
   btn.title=eligible?(launched?"O aplicativo OFF ZERO já está instalado neste dispositivo":"Baixar e instalar o sistema como aplicativo"):"";
  }
+ const topBtn=document.getElementById("m-top-install");
+ if(topBtn){
+  const show=eligible&&!launched;
+  topBtn.style.display=show?"inline-flex":"none";
+  topBtn.disabled=eligible&&launched;
+  topBtn.title=eligible?(launched?"Aplicativo OFF ZERO ja instalado":"Baixar app"):"";
+  topBtn.setAttribute("aria-label",topBtn.title||"Baixar app");
+ }
+ const sheetBtn=document.getElementById("m-sheet-install");
+ if(sheetBtn){
+  sheetBtn.style.display=eligible?"":"none";
+  const label=sheetBtn.querySelector(".lbl");
+  if(label)label.textContent=launched?"App instalado":"Baixar app";
+  sheetBtn.disabled=eligible&&launched;
+  sheetBtn.title=eligible?(launched?"Aplicativo OFF ZERO ja instalado":"Baixar e instalar o sistema como aplicativo"):"";
+ }
+ syncStandaloneClass();
  syncPwaManifest(eligible);
  if(eligible){
   pwaCleanupForUser="";
@@ -1671,6 +1821,7 @@ async function saveNocDraft(id){
 function loginView(){
  const draft=loginDraft||{};
  return `<div class="login-card">
+  <div class="login-mark"><span class="off">OFF</span> ZERO</div>
   <h1>Acesso ao painel</h1>
   <p class="lead">Entre com a conta administradora criada no servidor.</p>
   ${authError?`<p class="note">${esc(authError)}</p>`:""}
@@ -2423,7 +2574,12 @@ function montarPainelNOC(){
   restaurarUltimoArquivoNOC(montagem);
 }
 function securityOpenCount(){return Number.isFinite(Number(securityState?.openAlerts))?Number(securityState.openAlerts):securityAlerts.filter(a=>!a.acked).length}
-function updateSecBadge(){const el=document.getElementById("sec-badge");if(!el)return;const n=securityOpenCount();el.textContent=String(n);el.style.display=n?"":"none"}
+function updateSecBadge(){
+ const n=securityOpenCount();
+ const el=document.getElementById("sec-badge");
+ if(el){el.textContent=String(n);el.style.display=n?"":"none"}
+ document.querySelectorAll("[data-sec-badge]").forEach(badge=>{badge.textContent=String(n);badge.style.display=n?"":"none"});
+}
 async function loadSecurity(){
  if(!isDeveloper())return;
  try{
@@ -2529,9 +2685,9 @@ function pushIds(){const e=$("#f-id");if(!e)return;e.value.split(/[,;\s]+/).map(
 function focusId(){const e=$("#f-id");if(e)e.focus()}
 function draw(){
  syncPwaAccess();
- if(authRequired){document.body.classList.add("login-bg");$("#nav").innerHTML="";$("#view").innerHTML=loginView();document.querySelector("main")?.classList.remove("noc-full");return}
+ if(authRequired){document.body.classList.add("login-bg");document.body.classList.remove("m-ready");closeMobileMenu();$("#nav").innerHTML="";$("#m-nav").innerHTML="";$("#m-sheet-grid").innerHTML="";$("#view").innerHTML=loginView();document.querySelector("main")?.classList.remove("noc-full");return}
  document.body.classList.remove("login-bg");
- if(currentUser?.mustChangePassword){$("#nav").innerHTML="";$("#logout").style.display=currentUser?"block":"none";$("#view").innerHTML=firstAccessView();document.querySelector("main")?.classList.remove("noc-full");return}
+ if(currentUser?.mustChangePassword){document.body.classList.remove("m-ready");closeMobileMenu();renderMobileNavigation();$("#nav").innerHTML="";$("#logout").style.display=currentUser?"block":"none";$("#view").innerHTML=firstAccessView();document.querySelector("main")?.classList.remove("noc-full");return}
  const visibleTabs=TABS.filter(t=>canSeeTab(t.k));
  if(!visibleTabs.some(t=>t.k===tab)){
   const nextTab=visibleTabs[0]?.k||"";
@@ -2539,19 +2695,25 @@ function draw(){
   tab=nextTab;
  }
  if(!visibleTabs.length){
+  document.body.classList.remove("m-ready");
+  closeMobileMenu();
+  renderMobileNavigation();
   $("#nav").innerHTML="";
   $("#logout").style.display=currentUser?"block":"none";
   $("#view").innerHTML='<div class="box"><h1>Acesso restrito</h1><p class="sub" style="padding:8px 0 0">Seu usuário ainda não possui funções liberadas. Solicite ao desenvolvedor a liberação de acesso.</p></div>';
   document.querySelector("main")?.classList.remove("noc-full");
   return;
  }
- const ICONS={dash:"bi-grid-1x2-fill",offline:"bi-exclamation-triangle-fill",notificado:"bi-bell-fill",analisando:"bi-search",aguardando:"bi-tools",validacao:"bi-check2-square",resolvido:"bi-check-circle-fill",whatsapp:"bi-whatsapp",instances:"bi-phone-fill",diag:"bi-activity",templates:"bi-file-earmark-text",reports:"bi-bar-chart-fill",painelnoc:"bi-display",botconfig:"bi-gear-fill",blocklist:"bi-slash-circle",users:"bi-people-fill",security:"bi-shield-lock-fill"};
+ const ICONS=NAV_ICONS;
  const navBadge=t=>{
-  if(t.k==="security"){const n=securityOpenCount();return `<span class="n" id="sec-badge"${n?"":' style="display:none"'}>${n}</span>`}
-  if(t.k==="dash"||t.k==="painelnoc"||t.k==="users")return "";
-  return `<span class="n">${new Set(cams.filter(c=>c.status===t.k).map(c=>c.resp)).size}</span>`;
+  const b=tabBadge(t);
+  if(!b)return "";
+  if(t.k==="security")return `<span class="n" id="sec-badge"${b.n?"":' style="display:none"'}>${b.n}</span>`;
+  return `<span class="n">${b.n}</span>`;
  };
  $("#nav").innerHTML=visibleTabs.map(t=>`<button data-k="${t.k}" class="${t.k===tab?"on":""}"><span class="nav-label"><i class="bi ${ICONS[t.k]||'bi-circle'}"></i> ${t.t}</span>${navBadge(t)}</button>`).join("");
+ document.body.classList.add("m-ready");
+ renderMobileNavigation();
  const keep=document.activeElement&&document.activeElement.id,val=keep&&document.activeElement.value;
  const storageNotice=storageMode==="memory"?'<div class="note">Armazenamento temporário em memória: configure o Postgres remoto para evitar perda de dados.</div>':"";
  $("#logout").style.display=currentUser?"block":"none";
@@ -2561,7 +2723,60 @@ function draw(){
  if(keep&&$("#"+CSS.escape(keep))){const e=$("#"+CSS.escape(keep));if(val!==undefined)e.value=val}
 }
 function go(k){if(!canSeeTab(k)){toast("Você não tem acesso a esta função");return}tab=k;history.replaceState(null,"","#"+k);draw();if(k==="offline"){loadTemplates()}if(k==="instances"){loadInstances()}if(k==="diag"){loadDiag()}if(k==="whatsapp"){loadConversations();loadWaStatus()}if(k==="templates")loadTemplates();if(k==="reports")loadReports();if(k==="botconfig")loadBotCfg();if(k==="blocklist")loadBlockData();if(k==="users")loadUsers();if(k==="security")loadSecurity()}
+function renderMobileNavigation(){
+ const navEl=document.getElementById("m-nav");
+ const gridEl=document.getElementById("m-sheet-grid");
+ const logoutBtn=document.getElementById("m-sheet-logout");
+ if(logoutBtn)logoutBtn.style.display=currentUser?"flex":"none";
+ if(!navEl||!gridEl)return;
+ const ready=Boolean(!authRequired&&currentUser&&!currentUser.mustChangePassword);
+ const visibleTabs=ready?TABS.filter(t=>canSeeTab(t.k)):[];
+ if(!visibleTabs.length){navEl.innerHTML="";gridEl.innerHTML="";return}
+ const badgeHtml=(t,attr)=>{
+  const b=tabBadge(t);if(!b)return "";
+  if(t.k==="security")return `<span class="n"${attr?" "+attr:""}${b.n?"":' style="display:none"'}>${b.n}</span>`;
+  if(!b.n)return "";
+  return `<span class="n">${b.n}</span>`;
+ };
+ const primary=MOBILE_PRIMARY.map(k=>visibleTabs.find(t=>t.k===k)).filter(Boolean);
+ const items=primary.map(t=>`<button type="button" class="m-tab${t.k===tab?" on":""}" data-k="${t.k}" aria-label="${esc(t.t)}"${t.k===tab?' aria-current="page"':""}><i class="bi ${NAV_ICONS[t.k]||'bi-circle'}"></i><span>${esc(MOBILE_LABELS[t.k]||t.t)}</span>${badgeHtml(t,"")}</button>`);
+ const moreActive=!primary.some(t=>t.k===tab);
+ items.push(`<button type="button" class="m-tab m-more${moreActive?" on":""}" data-m-more aria-label="Mais opcoes" aria-haspopup="dialog"><i class="bi bi-grid-3x3-gap-fill"></i><span>Mais</span></button>`);
+ navEl.style.gridTemplateColumns=`repeat(${items.length},minmax(0,1fr))`;
+ navEl.innerHTML=items.join("");
+ gridEl.innerHTML=visibleTabs.map(t=>`<button type="button" class="m-sheet-item${t.k===tab?" on":""}" data-m-tab="${t.k}"${t.k===tab?' aria-current="page"':""}><i class="bi ${NAV_ICONS[t.k]||'bi-circle'}"></i><span>${esc(t.t)}</span>${badgeHtml(t,"data-sec-badge")}</button>`).join("");
+ updateSecBadge();
+}
+function openMobileMenu(){
+ renderMobileNavigation();
+ const back=document.getElementById("m-sheet-back");
+ if(!back)return;
+ back.classList.add("on");
+ back.setAttribute("aria-hidden","false");
+ document.body.classList.add("m-sheet-open");
+}
+function closeMobileMenu(){
+ const back=document.getElementById("m-sheet-back");
+ if(!back)return;
+ back.classList.remove("on");
+ back.setAttribute("aria-hidden","true");
+ document.body.classList.remove("m-sheet-open");
+}
+function syncNetworkStatus(){
+ const online=navigator.onLine!==false;
+ const box=document.getElementById("m-net");
+ if(box){box.classList.toggle("offline",!online);box.title=online?"Conectado a internet":"Sem conexao com a internet"}
+ const icon=document.getElementById("m-net-icon");
+ if(icon)icon.className="bi "+(online?"bi-wifi":"bi-wifi-off");
+ const label=document.getElementById("m-net-label");
+ if(label)label.textContent=online?"Online":"Offline";
+}
+function toggleTheme(){
+ const d=document.documentElement,dark=getComputedStyle(d).colorScheme==="dark";
+ d.dataset.theme=dark?"light":"dark";
+}
 function applyHash(){
+ closeMobileMenu();
  const initial=(location.hash||"").replace("#","");
  if(TABS.some(t=>t.k===initial)&&canSeeTab(initial)){tab=initial;draw();return}
  if(TABS.some(t=>t.k===initial)){const fallback=TABS.find(t=>canSeeTab(t.k));if(fallback){tab=fallback.k;history.replaceState(null,"","#"+fallback.k)}draw()}
@@ -2592,6 +2807,10 @@ window.addEventListener("noc:baixa",async e=>{
  }catch(err){toast(`Falha ao dar baixa: ${err.message}`)}
 });
 document.addEventListener("click",async e=>{
+const mMore=e.target.closest("[data-m-more]");if(mMore){openMobileMenu();return}
+const mClose=e.target.closest("[data-m-close]");if(mClose){closeMobileMenu();return}
+const mTab=e.target.closest("[data-m-tab]");if(mTab){closeMobileMenu();return go(mTab.dataset.mTab)}
+const mTheme=e.target.closest("[data-m-theme]");if(mTheme){toggleTheme();return}
 const secAck=e.target.closest("[data-sec-ack]");if(secAck)return ackSecurityAlert(secAck.dataset.secAck);
 const secAll=e.target.closest("[data-sec-all]");if(secAll)return ackAllSecurityAlerts();
 const secScan=e.target.closest("[data-sec-scan]");if(secScan)return runSecurityScan();
@@ -2622,17 +2841,22 @@ const removeTemplate=e.target.closest("[data-template-delete]");if(removeTemplat
 });
 document.addEventListener("keydown",e=>{if(e.target.id==="f-id"&&(e.key==="Enter"||e.key===",")){e.preventDefault();pushIds();focusId()}});
 document.addEventListener("input",e=>{const t=e.target;if(t.id==="f-r"){fv.r=t.value;const k=respKeyFrom(t.value,$("#f-p").value);if(phones[k]){fv.p=phones[k];$("#f-p").value=fv.p}}if(t.id==="f-p")fv.p=t.value});
-$("#theme").onclick=()=>{const d=document.documentElement,dark=getComputedStyle(d).colorScheme==="dark";d.dataset.theme=dark?"light":"dark"};
+$("#theme").onclick=toggleTheme;
 $("#logout").onclick=doLogout;
 window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();pwaPrompt=e;});
-window.addEventListener("appinstalled",()=>{pwaInstalled=true;pwaPrompt=null;toast("Aplicativo OFF ZERO instalado");syncPwaAccess();});
-document.addEventListener("keydown",e=>{if(e.key==="Escape")closePwaHelp()});
+window.addEventListener("appinstalled",()=>{pwaInstalled=true;pwaPrompt=null;syncStandaloneClass();toast("Aplicativo OFF ZERO instalado");syncPwaAccess();});
+window.addEventListener("online",()=>{syncNetworkStatus();toast("Conexao restabelecida")});
+window.addEventListener("offline",()=>{syncNetworkStatus();toast("Sem conexao com a internet. Os dados serao atualizados quando a rede voltar.",5000)});
+if(window.matchMedia){const standaloneMq=window.matchMedia("(display-mode: standalone)");if(standaloneMq.addEventListener)standaloneMq.addEventListener("change",syncStandaloneClass)}
+document.addEventListener("keydown",e=>{if(e.key==="Escape"){closePwaHelp();closeMobileMenu()}});
 setInterval(()=>{if(tab==="analisando")draw()},60000);
 setInterval(()=>{if(tab==="whatsapp"&&(waState.status==="qr"||waState.status==="connecting"))loadWaStatus()},3000);
 setInterval(()=>{if(tab==="offline"){loadWaStatus();loadDeliveries()}},7000);
 setInterval(()=>{if(isDeveloper()&&!authRequired&&!currentUser?.mustChangePassword)loadSecurity()},15000);
 const initial=(location.hash||"").replace("#","");
 if(TABS.some(t=>t.k===initial))tab=initial;
+syncNetworkStatus();
+syncStandaloneClass();
 draw();
 loadSession().then(()=>{if(!authRequired&&!currentUser?.mustChangePassword)afterLogin()});
 </script>
